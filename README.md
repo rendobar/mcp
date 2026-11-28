@@ -300,7 +300,7 @@ Runs on **macOS, Linux and Windows**. Every release is tested on all three in CI
 **`ffmpeg`** is the one to reach for first. It takes a command the way you would
 write it locally, runs it on hosted infrastructure, and hands back a URL:
 transcode, trim, mux, filter, concat, whatever the flags allow. Pass
-`params.compute` as `gpu` to force NVENC encoding (Pro plan), or leave it on
+`params.compute` as `gpu` to force NVENC encoding (any paid plan), or leave it on
 `auto` and Rendobar routes CUDA commands to a GPU and everything else to CPU.
 
 Beyond that there are purpose-built types for
