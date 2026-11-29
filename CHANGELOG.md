@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.13.1](https://github.com/rendobar/mcp/compare/v1.13.0...v1.13.1) (2026-11-29)
+
+
+### Miscellaneous Chores
+
+* release 1.13.1 ([#232](https://github.com/rendobar/mcp/issues/232)) ([ac9e83b](https://github.com/rendobar/mcp/commit/ac9e83b85b2e1f1b0d4e2c0cc076d3175ca89fe4))
+
 ## [1.13.0](https://github.com/rendobar/mcp/compare/v1.12.1...v1.13.0) (2026-10-10)
 
 
