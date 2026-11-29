@@ -379,7 +379,7 @@ const SUBMIT_JOB_DESCRIPTION =
   `pass that URL instead.\n\n` +
   `FFmpeg also accepts an optional params.compute ('auto' | 'cpu' | 'gpu'). It defaults to ` +
   `'auto', which routes NVENC/CUDA commands to a GPU and everything else to CPU. Pass 'gpu' ` +
-  `to force GPU encoding (NVENC on an NVIDIA L4, requires the Pro plan); pass 'cpu' to force CPU.` +
+  `to force GPU encoding (NVENC on an NVIDIA GPU, requires a paid plan); pass 'cpu' to force CPU. An optional params.gpu ('l4' | 'l40s' | 'rtx-pro-6000') names the card the job starts on: Pro has l4, Studio adds l40s, Max adds rtx-pro-6000.` +
   `\n\nFiles in the user's connected buckets are inputs too, as storage://<id>/<path>, and ` +
   `destinations writes the output back into a bucket once the job completes. Call ` +
   `list_storage for the ids and list_storage_files for the paths.` +
@@ -420,7 +420,7 @@ const submitJobInputSchema = {
     .describe(
       "Type-specific parameters. For ffmpeg: { command: '...', compute?: 'auto' | 'cpu' | 'gpu' } — " +
         "compute defaults to 'auto' and routes NVENC/CUDA commands to a GPU; 'gpu' forces GPU " +
-        "encoding (NVIDIA L4, Pro plan), 'cpu' forces CPU.",
+        "encoding (paid plans), 'cpu' forces CPU. gpu?: 'l4' | 'l40s' | 'rtx-pro-6000' names the card it starts on.",
     ),
   idempotencyKey: z
     .string()
