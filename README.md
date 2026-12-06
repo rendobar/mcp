@@ -360,6 +360,8 @@ DO_NOT_TRACK=1        # or RENDOBAR_TELEMETRY=0
 
 **Tools appear but calls fail with "No Rendobar API key configured".** Expected with no key set. The server advertises tools so clients can list them, but calls need credentials. Set `RENDOBAR_API_KEY`, pass `--api-key`, or run `rb login`. Startup logs a `no_api_key` warning to stderr.
 
+**Calls that used to work start failing.** Check [status.rendobar.com](https://status.rendobar.com) for an incident before changing your setup.
+
 **The server won't start.** It writes JSON lines to stderr. Check your client's output panel for entries with `level: "error"`.
 </details>
 
