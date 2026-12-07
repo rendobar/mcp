@@ -1,62 +1,47 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "config:recommended",
-    ":semanticCommits",
-    ":dependencyDashboard"
+    "local>rendobar/.github"
   ],
-  "semanticCommitType": "chore",
-  "semanticCommitScope": "deps",
-  "commitMessageAction": "bump",
-  "schedule": ["before 6am on Monday"],
-  "timezone": "UTC",
   "minimumReleaseAge": "1 day",
   "packageRules": [
     {
-      "matchUpdateTypes": ["patch", "minor"],
-      "matchCurrentVersion": "!/^0/",
-      "automerge": true,
-      "automergeType": "pr",
-      "platformAutomerge": true
-    },
-    {
-      "matchUpdateTypes": ["major"],
-      "automerge": false,
-      "addLabels": ["dependencies", "major"]
-    },
-    {
-      "matchManagers": ["github-actions"],
-      "pinDigests": true,
-      "groupName": "github-actions",
-      "automerge": true
-    },
-    {
-      "matchPackageNames": ["typescript"],
+      "matchPackageNames": [
+        "typescript"
+      ],
       "allowedVersions": "<7",
       "description": "typescript-eslint declares peerDependencies typescript >=4.8.4 <6.1.0 and reads TS internals that 7.x removed, so `pnpm lint` hard-crashes on module load with \"Cannot read properties of undefined (reading 'Cjs')\". onUnsupportedTypeScriptVersion does not help - the crash happens before that option is read. Lift this cap once typescript-eslint widens its peer range."
     },
     {
-      "matchPackageNames": ["@posthog/mcp"],
+      "matchPackageNames": [
+        "@posthog/mcp"
+      ],
       "allowedVersions": "<1.12.0",
       "description": "@posthog/mcp 1.12.0 raised its engines to node >=22.22.0. This package still declares node >=20.10 (package.json engines, manifest.json runtimes), so newer releases would break installs on Node 20. Lift this cap together with the engines bump."
     },
     {
-      "matchPackageNames": ["posthog-node"],
+      "matchPackageNames": [
+        "posthog-node"
+      ],
       "allowedVersions": "<6.5.0",
       "description": "posthog-node 6.5.0 raised its engines to node >=22.22.0. Same reason as the @posthog/mcp cap above: lift both together with the engines bump."
     },
     {
-      "matchPackageNames": ["@rendobar/**"],
-      "matchUpdateTypes": ["patch", "minor"],
-      "schedule": ["at any time"],
+      "matchPackageNames": [
+        "@rendobar/**"
+      ],
+      "matchUpdateTypes": [
+        "patch",
+        "minor"
+      ],
+      "schedule": [
+        "at any time"
+      ],
       "automerge": true,
       "platformAutomerge": true,
       "groupName": "rendobar internal deps",
       "minimumReleaseAge": null,
       "description": "First-party scope. pnpm's 24h supply-chain cooldown is excluded for @rendobar/* in pnpm-workspace.yaml, so these bumps are mergeable the moment they are published - no reason to hold the PR back."
     }
-  ],
-  "dependencyDashboard": true,
-  "prHourlyLimit": 4,
-  "prConcurrentLimit": 10
+  ]
 }
