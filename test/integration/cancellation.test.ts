@@ -52,7 +52,7 @@ describe("cancellation", () => {
         return HttpResponse.json({ data: { downloadUrl: "https://x" } }, { status: 201 });
       }),
     );
-    msw.listen({ onUnhandledRequest: "error" });
+    msw.listen({ onUnhandledFrame: "error" });
   });
 
   afterAll(async () => {
