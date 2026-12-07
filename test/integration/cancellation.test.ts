@@ -47,7 +47,7 @@ describe("cancellation", () => {
           },
         }),
       ),
-      http.post(`${API_BASE}/uploads`, async () => {
+      http.post(`${API_BASE}/assets`, async () => {
         await delay(5000);
         return HttpResponse.json({ data: { downloadUrl: "https://x" } }, { status: 201 });
       }),
