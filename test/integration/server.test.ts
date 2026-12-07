@@ -55,7 +55,7 @@ const msw = setupMsw(
   http.get(`${API_BASE}/jobs/types`, () => HttpResponse.json(jobTypesResponse)),
 );
 
-beforeAll(() => msw.listen({ onUnhandledRequest: "error" }));
+beforeAll(() => msw.listen({ onUnhandledFrame: "error" }));
 afterAll(() => msw.close());
 afterEach(() => msw.resetHandlers(
   http.get(`${API_BASE}/billing/state`, () => HttpResponse.json(billingStateResponse)),
