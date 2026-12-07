@@ -36,6 +36,11 @@
       "description": "typescript-eslint declares peerDependencies typescript >=4.8.4 <6.1.0 and reads TS internals that 7.x removed, so `pnpm lint` hard-crashes on module load with \"Cannot read properties of undefined (reading 'Cjs')\". onUnsupportedTypeScriptVersion does not help - the crash happens before that option is read. Lift this cap once typescript-eslint widens its peer range."
     },
     {
+      "matchPackageNames": ["@posthog/mcp"],
+      "allowedVersions": "<1.12.0",
+      "description": "@posthog/mcp 1.12.0 raised its engines to node >=22.22.0. This package still declares node >=20.10 (package.json engines, manifest.json runtimes), so newer releases would break installs on Node 20. Lift this cap together with the engines bump."
+    },
+    {
       "matchPackageNames": ["@rendobar/**"],
       "matchUpdateTypes": ["patch", "minor"],
       "schedule": ["at any time"],
