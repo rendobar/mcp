@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.13.2](https://github.com/rendobar/mcp/compare/v1.13.1...v1.13.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **deps:** bump dependency @posthog/mcp to v1.11 ([#219](https://github.com/rendobar/mcp/issues/219)) ([4c77de2](https://github.com/rendobar/mcp/commit/4c77de27a643d82fa7e1fc85f3ff95e1aff866b1))
+
 ## [1.13.1](https://github.com/rendobar/mcp/compare/v1.13.0...v1.13.1) (2026-11-29)
 
 
