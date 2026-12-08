@@ -147,4 +147,12 @@ describe("parseConfig", () => {
       parseConfig({ argv: [], env: { RENDOBAR_MCP_URL: "not a url" }, credsPath: "/no/such/file" }),
     ).rejects.toThrow(ConfigError);
   });
+
+  it("refuses a remote URL or API base that is not https, except on this machine", async () => {
+    const base = { argv: [], credsPath: "/no/such/file" };
+    await expect(parseConfig({ ...base, env: { RENDOBAR_MCP_URL: "http://api.rendobar.test/mcp" } })).rejects.toThrow(ConfigError);
+    await expect(parseConfig({ ...base, argv: ["--api-base=http://api.rendobar.test"], env: {} })).rejects.toThrow(ConfigError);
+    const local = await parseConfig({ ...base, env: { RENDOBAR_MCP_URL: "http://127.0.0.1:8787/mcp" } });
+    expect(local.mcpUrl.href).toBe("http://127.0.0.1:8787/mcp");
+  });
 });

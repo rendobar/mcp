@@ -2,6 +2,7 @@ import { promises as fs, type promises as fsp } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import { isSecureUrl } from "./config.js";
 import { resolveSafe } from "./paths.js";
 
 /** Calls one of the remote server's tools on the proxy's own session. */
@@ -10,6 +11,26 @@ export type RemoteCall = (
   args: Record<string, unknown>,
   signal: AbortSignal,
 ) => Promise<CallToolResult>;
+
+export interface UploadDeps {
+  call: RemoteCall;
+  /** The client's roots as paths, or undefined when it declares none. */
+  roots: (signal: AbortSignal) => Promise<string[] | undefined>;
+}
+
+/** A failure the agent should see as-is, with whether trying again can help. */
+export class CallError extends Error {
+  constructor(
+    message: string,
+    readonly retryable: boolean,
+  ) {
+    super(message);
+    this.name = "CallError";
+  }
+}
+
+// shortcut: assumes at least 1 MiB/s to storage, with a 5 minute floor; raise it if slow links time out.
+const putTimeoutMs = (bytes: number): number => Math.max(300_000, Math.ceil(bytes / 1024));
 
 /**
  * The one tool this package adds to the remote's list. The remote cannot read
@@ -69,13 +90,14 @@ const Completed = z.object({ asset: z.object({ url: z.string() }) });
 type Part = { partNumber: number; etag: string };
 
 /** Never throws: every failure is a tool error the agent can read. */
-export async function uploadFile(rawArgs: unknown, call: RemoteCall, signal: AbortSignal): Promise<CallToolResult> {
+export async function uploadFile(rawArgs: unknown, { call, roots }: UploadDeps, signal: AbortSignal): Promise<CallToolResult> {
   const args = UploadArgs.safeParse(rawArgs);
   if (!args.success) return failure("VALIDATION_ERROR", `Invalid arguments: ${z.prettifyError(args.error)}`);
 
   let fh: fsp.FileHandle | undefined;
   try {
-    const resolved = await resolveSafe(args.data.path, { cwd: process.cwd() });
+    const allowed = await roots(signal);
+    const resolved = await resolveSafe(args.data.path, { cwd: process.cwd(), ...(allowed ? { roots: allowed } : {}) });
     // One handle for stat and read, so the path cannot be swapped in between.
     fh = await fs.open(resolved, "r");
     const stat = await fh.stat();
@@ -94,6 +116,7 @@ export async function uploadFile(rawArgs: unknown, call: RemoteCall, signal: Abo
     const out = { downloadUrl: Completed.parse(completed.structuredContent).asset.url, sizeBytes: stat.size };
     return { content: [{ type: "text", text: JSON.stringify(out) }], structuredContent: out };
   } catch (e) {
+    if (e instanceof CallError) return failure("UPLOAD_FAILED", e.message, e.retryable);
     return failure("UPLOAD_FAILED", e instanceof Error ? e.message : String(e));
   } finally {
     await fh?.close();
@@ -109,7 +132,9 @@ async function sendBytes(
 ): Promise<Part[] | undefined> {
   if (upload === null) return undefined;
   if ("method" in upload) {
-    await put(upload.url, await fh.readFile(), signal);
+    const bytes = await fh.readFile();
+    if (bytes.length !== size) throw new Error("The file changed while it was being uploaded.");
+    await put(upload.url, bytes, signal);
     return undefined;
   }
   // Part by part, so memory holds one part (100 MB on the remote today), not the file.
@@ -128,13 +153,23 @@ async function sendBytes(
 
 /** The presigned URL is the credential: the API key is never sent to storage. */
 async function put(url: string, body: Buffer, signal: AbortSignal): Promise<string | null> {
-  const res = await fetch(url, { method: "PUT", body: new Uint8Array(body.buffer, body.byteOffset, body.byteLength), signal });
+  if (!isSecureUrl(url)) throw new Error("The hosted server returned an upload URL that is not https.");
+  const res = await fetch(url, {
+    method: "PUT",
+    body: new Uint8Array(body.buffer, body.byteOffset, body.byteLength),
+    // A presigned URL never redirects; following one would send the bytes somewhere unsigned.
+    redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(putTimeoutMs(body.byteLength))]),
+  });
   await res.body?.cancel();
-  if (!res.ok) throw new Error(`Upload to storage failed with HTTP ${res.status}.`);
+  if (!res.ok) {
+    throw new CallError(`Upload to storage failed with HTTP ${res.status}.`, res.status === 429 || res.status >= 500);
+  }
   return res.headers.get("etag");
 }
 
+
 /** Same error envelope the remote server returns, so the agent reads one shape. */
-function failure(code: string, message: string): CallToolResult {
-  return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: { code, message, retryable: false } }) }] };
+function failure(code: string, message: string, retryable = false): CallToolResult {
+  return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: { code, message, retryable } }) }] };
 }

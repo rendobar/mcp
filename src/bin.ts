@@ -1,10 +1,12 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { homedir, platform } from "node:os";
 import path from "node:path";
 import { createLogger } from "./logger.js";
 import { parseConfig, ConfigError, type ResolvedConfig } from "./config.js";
 import { startProxy } from "./proxy.js";
+
+/** How long pending requests may finish after the client closes stdin. */
+const STDIN_END_DRAIN_MS = 60_000;
 import { VERSION } from "./version.js";
 
 
@@ -96,32 +98,35 @@ async function main(): Promise<void> {
     });
   }
 
-  const remote = new StreamableHTTPClientTransport(config.mcpUrl, {
-    requestInit: {
-      headers: {
-        ...(config.apiKey === null ? {} : { Authorization: `Bearer ${config.apiKey}` }),
-        // Attributes this traffic to the local package in Rendobar's usage data.
-        "X-Rendobar-Client": `mcp/${VERSION}`,
-      },
-    },
-  });
+  const headers: Record<string, string> = {
+    ...(config.apiKey === null ? {} : { Authorization: `Bearer ${config.apiKey}` }),
+    // Attributes this traffic to the local package in Rendobar's usage data.
+    "X-Rendobar-Client": `mcp/${VERSION}`,
+  };
+  // Listeners go on before the proxy starts reading stdin, so an early EOF is not missed.
+  const started = startProxy({ local: new StdioServerTransport(), url: config.mcpUrl, headers, logger });
 
   let shuttingDown = false;
   const shutdown = async (reason: string): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info({ msg: "shutdown", reason });
-    // Ends the remote session; the open SSE stream would otherwise keep the process alive.
-    // Bounded: a slow network must not hold up the client's shutdown.
-    await Promise.race([remote.terminateSession().catch(() => undefined), new Promise((r) => setTimeout(r, 2000))]);
-    await remote.close().catch(() => undefined);
-    process.exit(0);
+    const proxy = await started;
+    // A client that writes its last request and closes stdin still gets the answer.
+    if (reason === "stdin_end") await proxy.drain(STDIN_END_DRAIN_MS);
+    await proxy.close();
+    // Flush stdout before exiting: on some platforms pipe writes are asynchronous.
+    await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
+    // Let the event loop empty instead of process.exit(): exiting while fetch's sockets are still
+    // closing trips a libuv assertion on Windows. The unref'd timer is the backstop.
+    process.exitCode = 0;
+    setTimeout(() => process.exit(0), 3000).unref();
   };
   process.on("SIGINT", () => { void shutdown("SIGINT"); });
   process.on("SIGTERM", () => { void shutdown("SIGTERM"); });
   process.stdin.once("end", () => { void shutdown("stdin_end"); });
+  await started;
 
-  await startProxy({ local: new StdioServerTransport(), remote, logger });
   logger.info({ msg: "ready", version: VERSION, url: config.mcpUrl.origin + config.mcpUrl.pathname });
 }
 

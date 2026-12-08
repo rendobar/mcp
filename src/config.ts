@@ -9,12 +9,9 @@ export class ConfigError extends Error {
 
 export interface ResolvedConfig {
   /**
-   * `null` when no key was supplied via any source. The server still boots and
-   * advertises its tools, so hosts can introspect via `tools/list` before the
-   * user configures auth — e.g. directory crawlers like Glama that launch the
-   * server with no credentials, or an IDE that lists tools before prompting for
-   * secrets. The key is required only when a tool is executed; see `getSdk` in
-   * context.ts.
+   * `null` when no key was supplied via any source. The server still starts, but
+   * the hosted server refuses every request without a key, tool listing
+   * included, and that refusal names RENDOBAR_API_KEY.
    */
   apiKey: string | null;
   apiBase: string;
@@ -72,6 +69,9 @@ export async function parseConfig(opts: ParseConfigOptions): Promise<ResolvedCon
   } catch {
     throw new ConfigError("Invalid RENDOBAR_MCP_URL: it must be an absolute URL such as https://api.rendobar.com/mcp.");
   }
+  // The key travels in a header on every request, so only TLS, or this machine for local development.
+  if (!isSecureUrl(apiBase)) throw new ConfigError("The API base must be an https URL (http only for localhost).");
+  if (!isSecureUrl(mcpUrl.href)) throw new ConfigError("RENDOBAR_MCP_URL must be an https URL (http only for localhost).");
   if (toolsets !== undefined && toolsets !== "") mcpUrl.searchParams.set("toolsets", toolsets);
 
   const logLevelRaw = opts.env.RENDOBAR_LOG_LEVEL ?? "info";
@@ -101,4 +101,15 @@ function parseFlag(argv: string[], name: string): string | undefined {
     }
   }
   return undefined;
+}
+
+/** https anywhere, http only to this machine (local development and tests). */
+export function isSecureUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (url.protocol === "https:") return true;
+    return url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  } catch {
+    return false;
+  }
 }

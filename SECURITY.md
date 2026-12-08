@@ -21,6 +21,9 @@ Please upgrade before reporting an issue to confirm it still reproduces.
 
 This server reads a Rendobar API key from `--api-key`, the `RENDOBAR_API_KEY`
 environment variable, or a local credentials file. The key is never logged and
-is sent only to the configured Rendobar API base (`https://api.rendobar.com` by
-default) over HTTPS. The server starts without a key so hosts can list its
-tools; tool execution requires the key.
+is sent only to the hosted Rendobar MCP server (`https://api.rendobar.com/mcp`
+by default) over HTTPS. The server refuses a non-https MCP URL or API base,
+except for localhost. Files passed to `upload_file` go to the presigned https
+storage URL the hosted server returns, without the key, and redirects are
+refused. When the MCP client declares roots, `upload_file` reads only files
+inside them.

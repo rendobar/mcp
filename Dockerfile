@@ -4,8 +4,9 @@
 # Used by Glama and other Docker-based MCP hosts to build and run a release.
 #
 # The server speaks JSON-RPC over stdin/stdout and logs to stderr. It needs
-# RENDOBAR_API_KEY (a key starting with rb_). Every message is forwarded to the
-# hosted server, which checks the key on every request, tool listing included.
+# RENDOBAR_API_KEY (a key starting with rb_), which is required: every message is
+# forwarded to the hosted server, which checks the key on every request, tool
+# listing included. Without a real key the server starts but lists no tools.
 FROM node:26-alpine
 
 # Install the published package. Pin a version at build time with

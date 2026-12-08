@@ -72,8 +72,7 @@ describe("stdout-pollution", () => {
       } catch (e) {
         throw new Error(`Non-JSON line on stdout: '${line}'\nFull stderr: ${stderr}`);
       }
-      const obj = parsed as { jsonrpc?: string };
-      expect(obj.jsonrpc).toBe("2.0");
+      expect(parsed).toMatchObject({ jsonrpc: "2.0" });
     }
 
     // Stderr is allowed (logger writes there). It should contain at least the ready log.

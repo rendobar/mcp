@@ -37,8 +37,8 @@
       "environmentVariables": [
         {
           "name": "RENDOBAR_API_KEY",
-          "description": "Rendobar API key (starts with 'rb_'). Get one at https://app.rendobar.com/settings/api-keys. The hosted server this package forwards to needs it for every request.",
-          "isRequired": false,
+          "description": "Rendobar API key (starts with 'rb_'). Get one at https://app.rendobar.com/settings/api-keys. Required: the hosted server this package forwards to checks it on every request, tool listing included.",
+          "isRequired": true,
           "isSecret": true,
           "format": "string"
         }
