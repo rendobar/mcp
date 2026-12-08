@@ -41,6 +41,30 @@ function looksSecret(real: string): boolean {
   );
 }
 
+// PEM private keys under any name: PRIVATE KEY, RSA/EC/OPENSSH/ENCRYPTED PRIVATE
+// KEY. The header is at the start of the file, so 64 bytes cover every variant.
+// This is what tells a TLS server.key from a Keynote .key deck.
+const PEM_PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/;
+
+async function holdsPrivateKey(real: string): Promise<boolean> {
+  let fh;
+  try {
+    fh = await fs.open(real, "r");
+  } catch {
+    // Not openable (a directory on Windows): upload_file's regular-file check refuses it.
+    return false;
+  }
+  try {
+    const { buffer, bytesRead } = await fh.read(Buffer.alloc(64), 0, 64, 0);
+    return PEM_PRIVATE_KEY.test(buffer.toString("latin1", 0, bytesRead));
+  } catch {
+    // Not readable as a file (a directory on Linux and macOS): same as above.
+    return false;
+  } finally {
+    await fh.close();
+  }
+}
+
 export async function resolveSafe(input: string, opts: ResolveOptions): Promise<string> {
   const absolute = path.resolve(opts.cwd, input);
   const real = await fs.realpath(absolute);
@@ -57,7 +81,7 @@ export async function resolveSafe(input: string, opts: ResolveOptions): Promise<
   }
 
   // Checked on the realpath so a symlink cannot rename its way past it.
-  if (looksSecret(real)) {
+  if (looksSecret(real) || (await holdsPrivateKey(real))) {
     throw new Error(
       `Refusing to upload ${path.basename(real)}: it looks like a secret (a .env, key, ` +
         `certificate or credentials file, or a file under .ssh or .gnupg). Upload media files only.`,

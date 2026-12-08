@@ -139,3 +139,35 @@ describe("resolveSafe refuses secret files", () => {
     await expect(resolveSafe(f, { cwd: tmp })).resolves.toBe(await fs.realpath(path.join(tmp, f)));
   });
 });
+
+describe("resolveSafe refuses PEM private keys by content", () => {
+  let tmp: string;
+
+  beforeAll(async () => {
+    tmp = await fs.mkdtemp(path.join(tmpdir(), "rendobar-mcp-pem-"));
+  });
+
+  afterAll(async () => {
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+
+  it.each([
+    ["tls.key", "-----BEGIN PRIVATE KEY-----\nMIIEvQ..."],
+    ["server.key", "-----BEGIN RSA PRIVATE KEY-----\nMIIEpA..."],
+    ["ec.key", "-----BEGIN EC PRIVATE KEY-----\nMHcC..."],
+    ["deploy.key", "-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl..."],
+    ["enc.key", "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIF..."],
+    ["notes.txt", "-----BEGIN PRIVATE KEY-----\nMIIEvQ..."],
+  ])("refuses %s holding a private key", async (name, content) => {
+    await fs.writeFile(path.join(tmp, name), content);
+    await expect(resolveSafe(name, { cwd: tmp })).rejects.toThrow(/secret/i);
+  });
+
+  it.each([
+    ["talk.key", Buffer.from("PK\x03\x04\x14\x00\x00\x00Index/Document.iwa", "latin1")],
+    ["cert.crt", Buffer.from("-----BEGIN CERTIFICATE-----\nMIID...")],
+  ])("allows %s", async (name, content) => {
+    await fs.writeFile(path.join(tmp, name), content);
+    await expect(resolveSafe(name, { cwd: tmp })).resolves.toBe(await fs.realpath(path.join(tmp, name)));
+  });
+});
