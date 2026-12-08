@@ -25,11 +25,10 @@ export async function resolveSafe(input: string, opts: ResolveOptions): Promise<
     const realRoots = await Promise.all(
       opts.roots.map((r) => fs.realpath(r).catch(() => null)),
     );
-    const inAnyRoot = realRoots.some(
-      (r) => r !== null && (real === r || real.startsWith(r + path.sep)),
-    );
+    const inAnyRoot = realRoots.some((r) => r !== null && isInside(real, r));
     if (!inAnyRoot) {
-      throw new Error(`Path is outside the allowed MCP roots: ${real}`);
+      // Basename only: the agent does not need the user's directory layout.
+      throw new Error(`Path is outside the allowed MCP roots: ${path.basename(real)}`);
     }
   }
 
@@ -42,4 +41,11 @@ export async function resolveSafe(input: string, opts: ResolveOptions): Promise<
     );
   }
   return real;
+}
+
+// path.relative, not a prefix check: a root of "/" or "C:\" already ends in a
+// separator, and "/a/bc" must not count as inside "/a/b".
+function isInside(file: string, root: string): boolean {
+  const rel = path.relative(root, file);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }

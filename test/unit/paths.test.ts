@@ -68,6 +68,34 @@ describe("resolveSafe", () => {
     await expect(resolveSafe("does-not-exist.mp4", { cwd: tmp })).rejects.toThrow();
   });
 
+  it("accepts any path under a filesystem root such as / or C:\\", async () => {
+    const fsRoot = path.parse(tmp).root;
+    const resolved = await resolveSafe(target, { cwd: tmp, roots: [fsRoot] });
+    expect(resolved).toBe(await fs.realpath(target));
+  });
+
+  it("does not treat a sibling with a common prefix as inside the root", async () => {
+    const sibling = `${tmp}-sibling`;
+    await fs.mkdir(sibling, { recursive: true });
+    await fs.writeFile(path.join(sibling, "a.mp4"), "x");
+    try {
+      await expect(resolveSafe(path.join(sibling, "a.mp4"), { cwd: tmp, roots: [tmp] })).rejects.toThrow(/outside/);
+    } finally {
+      await fs.rm(sibling, { recursive: true, force: true });
+    }
+  });
+
+  it("names only the file, not its directories, when refusing a path outside the roots", async () => {
+    const otherTmp = await fs.mkdtemp(path.join(tmpdir(), "rendobar-mcp-other-"));
+    try {
+      const err = await resolveSafe(target, { cwd: tmp, roots: [otherTmp] }).catch((e: unknown) => e);
+      expect(String(err)).toContain("video.mp4");
+      expect(String(err)).not.toContain(tmp);
+    } finally {
+      await fs.rm(otherTmp, { recursive: true, force: true });
+    }
+  });
+
   // A client that declares roots but lists none has allowed no directory.
   it("rejects every path when the client lists no roots", async () => {
     await expect(resolveSafe(target, { cwd: tmp, roots: [] })).rejects.toThrow(/outside.*roots/i);
