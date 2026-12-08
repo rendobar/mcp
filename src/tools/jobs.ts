@@ -386,21 +386,16 @@ const SUBMIT_JOB_DESCRIPTION =
   `\n\nFor local files, call upload_file first to get a downloadUrl, then use it as inputs.source. ` +
   `After submitting, call get_job with wait:true to block until the result is ready.`;
 
-// Polymorphic ffmpeg input source — mirrors inputSourceSchema in the API
-// (packages/shared/src/jobs/definitions/shared.ts) and the remote MCP tool. Each
-// value is a URL string, { url }, { content } (inline text staged into the
-// workdir), or { job } (a completed job's output, resolved to a fresh URL at
-// dispatch, ffmpeg inputs only). submitJob re-validates each source per job type,
-// so this only needs to accept the four shapes.
-//
-// { ref } (a bare uploaded-asset id) is deliberately NOT a member here. The API
-// never accepted it — assets are referenced by their content URL, not a bare id —
-// so it was a dead client-side affordance that could never actually work. Removed.
-const inputSourceSchema = z.union([
+// One input value. FFmpeg sources are a URL string, { url }, { content } (inline
+// text staged into the workdir) or { job } (a completed job's output). Other job
+// types take lists: image.edit takes images: [url, ...] and compose takes
+// fonts: [{ src }, ...]. The API validates each value against the job type, so
+// this schema only has to let the four shapes through without narrowing them.
+const inputValueSchema = z.union([
   z.string(),
-  z.object({ url: z.string() }),
-  z.object({ content: z.string() }),
-  z.object({ job: z.string().regex(/^job_[A-Za-z0-9_-]+$/) }),
+  z.array(z.string()),
+  z.record(z.string(), z.unknown()),
+  z.array(z.record(z.string(), z.unknown())),
 ]);
 
 const submitJobInputSchema = {
@@ -410,9 +405,9 @@ const submitJobInputSchema = {
       "Job type from the registry. Call list_job_types for the current list. Use 'ffmpeg' for custom FFmpeg commands.",
     ),
   inputs: z
-    .record(z.string(), inputSourceSchema)
+    .record(z.string(), inputValueSchema)
     .describe(
-      "Map of input name to source. Each value is a URL string, { url }, { content } (inline text for subtitle files or ffmpeg concat lists), or { job: \"job_...\" } (a completed job's output, resolves only for ffmpeg inputs; for other job types pass the prior job's output URL from get_job instead). For FFmpeg: keys match filenames in the command.",
+      "Map of input name to source. A source is a URL string, { url }, { content } (inline text for subtitle files or ffmpeg concat lists), or { job: \"job_...\" } (a completed job's output, resolves only for ffmpeg inputs; for other job types pass the prior job's output URL from get_job instead). Some job types take a list: image.edit takes images: [url, ...], compose takes fonts: [{ src }, ...]. For FFmpeg: keys match filenames in the command.",
     ),
   params: z
     .record(z.string(), z.unknown())

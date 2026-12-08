@@ -175,6 +175,33 @@ describe("MCP server integration", () => {
     await client.close();
     await cleanup();
   });
+
+  // Job types such as image.edit take a list of images, and compose takes a
+  // list of font objects. The tool schema must pass both through to the API.
+  it.each([
+    ["image.edit", { images: ["https://example.com/a.png", "https://example.com/b.png"] }],
+    ["compose", { fonts: [{ src: "https://example.com/Inter.ttf" }] }],
+    ["ffmpeg", { source: "https://example.com/a.mp4", sub: { content: "1\n00:00:00,000 --> 00:00:01,000\nhi" } }],
+  ])("submit_job accepts %s inputs with arrays and objects", async (type, inputs) => {
+    let sentInputs: unknown;
+    msw.use(
+      http.post(`${API_BASE}/jobs`, async ({ request }) => {
+        const body = (await request.json()) as { inputs?: unknown };
+        sentInputs = body.inputs;
+        return HttpResponse.json({ data: { id: "job_abc", status: "waiting" } }, { status: 201 });
+      }),
+    );
+    const { client, cleanup } = await makeClientServerPair();
+    await client.listTools(); // the client validates calls against the listed schema
+    const result = await client.callTool({ name: "submit_job", arguments: { type, inputs } });
+    expect(result.content).not.toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining("Input validation error") }),
+    );
+    expect(result.isError).toBeFalsy();
+    expect(sentInputs).toEqual(inputs);
+    await client.close();
+    await cleanup();
+  });
 });
 
 // Regression for the Glama "No tools" failure: a directory crawler launches the

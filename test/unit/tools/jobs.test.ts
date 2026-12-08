@@ -385,17 +385,19 @@ describe("submit_job inputs schema — polymorphic ffmpeg sources", () => {
     ).toBe(true);
   });
 
-  it("rejects an unsupported source shape", () => {
-    expect(inputsSchema.safeParse({ a: { urls: ["https://x/y.mp4"] } }).success).toBe(false);
+  it("accepts lists: image.edit images and compose fonts", () => {
+    expect(inputsSchema.safeParse({ images: ["https://x/a.png", "https://x/b.png"] }).success).toBe(true);
+    expect(inputsSchema.safeParse({ fonts: [{ src: "https://x/Inter.ttf" }] }).success).toBe(true);
   });
 
-  it("rejects the dead { ref } form — the API never accepted it", () => {
-    expect(inputsSchema.safeParse({ a: { ref: "uploads/org/asset" } }).success).toBe(false);
-  });
-
-  it("rejects a { job } value that isn't a job_ id", () => {
-    expect(inputsSchema.safeParse({ a: { job: "asset_abc123" } }).success).toBe(false);
-    expect(inputsSchema.safeParse({ a: { job: "not-an-id" } }).success).toBe(false);
+  // Per-shape rules ({ ref }, the job_ id format) belong to the API, which knows
+  // each job type's inputs. The tool schema rejects only values no type accepts.
+  it("rejects scalars that are not strings, and mixed lists", () => {
+    expect(inputsSchema.safeParse({ a: 42 }).success).toBe(false);
+    expect(inputsSchema.safeParse({ a: true }).success).toBe(false);
+    expect(inputsSchema.safeParse({ a: null }).success).toBe(false);
+    expect(inputsSchema.safeParse({ a: [1, 2] }).success).toBe(false);
+    expect(inputsSchema.safeParse({ a: ["https://x/a.png", { src: "x" }] }).success).toBe(false);
   });
 });
 
