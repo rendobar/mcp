@@ -7,8 +7,8 @@ import { VERSION } from "./version.js";
 export interface RendobarContext {
   logger: Logger;
   /**
-   * `null` when the server booted without an API key. Tools are still registered
-   * and listable; they call `getSdk(ctx)` at execute time, which throws a clear
+   * `null` when the server booted without an API key. The local tools are still
+   * listable; they call `getSdk(ctx)` at execute time, which throws a clear
    * error when the key is missing. Never read `ctx.sdk` directly in a tool.
    */
   sdk: RendobarClient | null;
@@ -58,20 +58,11 @@ export function getSdk(ctx: RendobarContext): RendobarClient {
   return ctx.sdk;
 }
 
-/**
- * Resolve a client for an endpoint that does not require auth, preferring the
- * authed one when the server has it so a configured user's requests still carry
- * their key (rate limits and analytics are per-org).
- *
- * Only for genuinely public endpoints. Everything org-scoped or billable goes
- * through `getSdk`, and a test pins that split so this cannot quietly widen.
- */
-export function getPublicSdk(ctx: RendobarContext): RendobarClient {
-  // Not cached on the context: createClient allocates a plain object of closures
-  // with no network, no pool and no handshake, and the caller is about to make an
-  // HTTP request anyway. Caching it would cost a required context field that
-  // every test fixture has to carry, to save nothing measurable.
-  return ctx.sdk ?? createClient({ baseUrl: ctx.config.apiBase });
+/** The bearer credential for the remote MCP server, or a user-facing error when there is none. */
+export function bearerToken(config: ResolvedConfig): string {
+  const token = config.apiKey ?? config.oauth?.accessToken;
+  if (token === undefined) throw new ConfigError(MISSING_KEY_MESSAGE);
+  return token;
 }
 
 /**

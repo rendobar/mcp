@@ -1,312 +1,331 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { http, HttpResponse } from "msw";
-import { setupServer as setupMsw } from "msw/node";
-import { createRendobarMcpServer } from "../../src/index.js";
-import { createLogger } from "../../src/logger.js";
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { createServer, type IncomingMessage, type Server as HttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import {
+  CallToolRequestSchema,
+  CallToolResultSchema,
+  ListRootsRequestSchema,
+  ListToolsRequestSchema,
+  type CallToolResult,
+  type Tool,
+} from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import { createRendobarMcpServer } from "../../src/index.js";
+import { createLogger } from "../../src/logger.js";
+import type { ResolvedConfig } from "../../src/config.js";
 
-const API_BASE = "https://api.rendobar.test";
+// A real MCP server over real HTTP, so the proxy's headers and the SDK's
+// parsing of the remote's tools and results are what gets tested.
 
-const billingStateResponse = {
-  data: {
-    balance: { amount: 5.0 },
-    plan: {
-      slug: "pro",
-      name: "Pro",
-      price: 9,
-      limits: {
-        concurrentJobs: 25,
-        apiRequestsPerMinute: 300,
-        maxJobTimeout: 900,
-        maxInputFileSize: 2_147_483_648,
-        maxBatchSize: 100,
-      },
-    },
-    subscription: null,
-    usage: { currentPeriodSpend: 0, jobCount: 0 },
-    isPro: true,
-    creditBonusRate: 0.2,
-    upgradePlan: null,
+const REMOTE_TOOLS: Tool[] = [
+  {
+    name: "get_job",
+    title: "Get Job",
+    description: "Status and result of a job.",
+    inputSchema: { type: "object", properties: { jobId: { type: "string" } }, required: ["jobId"] },
+    outputSchema: { type: "object", properties: { status: { type: "string" } }, required: ["status"] },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+    _meta: { "rendobar/version": 3 },
   },
+  {
+    name: "submit_job",
+    description: "Submit a job.",
+    inputSchema: { type: "object", properties: { type: { type: "string" } } },
+    annotations: { destructiveHint: false },
+  },
+];
+// The remote's own upload tool by a local name: the local one must win.
+const SHADOWED: Tool = { name: "upload_file", description: "remote copy", inputSchema: { type: "object" } };
+
+const GET_JOB_RESULT: CallToolResult = {
+  content: [{ type: "text", text: "{\"status\":\"complete\"}" }],
+  // Deliberately not matching the declared outputSchema: the proxy passes the
+  // remote's answer through and leaves validation to the host.
+  structuredContent: { status: "complete", extra: [1, 2] },
+  _meta: { "rendobar/trace": "t_1" },
+};
+const FAILED_RESULT: CallToolResult = {
+  isError: true,
+  content: [{ type: "text", text: "{\"error\":{\"code\":\"NOT_FOUND\"}}" }],
+  structuredContent: { error: { code: "NOT_FOUND" } },
 };
 
-const emptyJobList = {
-  data: [],
-  meta: { total: 0, page: 1, limit: 10, pages: 0 },
-};
+const JOB = { id: "job_1", status: "complete", output: { data: null, file: { url: "" }, files: [], expiresAt: null } };
+const FILE_BODY = "rendered bytes";
 
-const jobTypesResponse = {
-  data: [
-    {
-      type: "raw.ffmpeg",
-      tag: "FFmpeg",
-      summary: "Run an FFmpeg command",
-      needs: ["ffmpeg"],
-      pattern: null,
-      acceptsMedia: ["video", "image", "audio"],
-    },
-  ],
-};
+interface Seen { path: string; auth: string | undefined; client: string | undefined }
 
-const msw = setupMsw(
-  http.get(`${API_BASE}/billing/state`, () => HttpResponse.json(billingStateResponse)),
-  http.get(`${API_BASE}/jobs`, () => HttpResponse.json(emptyJobList)),
-  http.get(`${API_BASE}/jobs/types`, () => HttpResponse.json(jobTypesResponse)),
-);
+let http: HttpServer;
+let base: string;
+let seen: Seen[] = [];
+let validTokens = new Set(["rb_test"]);
 
-beforeAll(() => msw.listen({ onUnhandledFrame: "error" }));
-afterAll(() => msw.close());
-afterEach(() => msw.resetHandlers(
-  http.get(`${API_BASE}/billing/state`, () => HttpResponse.json(billingStateResponse)),
-  http.get(`${API_BASE}/jobs`, () => HttpResponse.json(emptyJobList)),
-  http.get(`${API_BASE}/jobs/types`, () => HttpResponse.json(jobTypesResponse)),
-));
+function remoteServer(): Server {
+  const s = new Server({ name: "remote", version: "1.0.0" }, { capabilities: { tools: {} } });
+  s.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [...REMOTE_TOOLS, SHADOWED] }));
+  s.setRequestHandler(CallToolRequestSchema, (req) =>
+    req.params.name === "get_job" ? GET_JOB_RESULT : FAILED_RESULT,
+  );
+  return s;
+}
 
-async function makeClientServerPair(apiKey: string | null = "rb_test") {
-  const logger = createLogger({ level: "error" }); // quiet during tests
+async function handle(req: IncomingMessage, res: import("node:http").ServerResponse): Promise<void> {
+  const url = req.url ?? "/";
+  seen.push({ path: url, auth: req.headers.authorization, client: req.headers["x-rendobar-client"] as string | undefined });
+  if (url === "/files/out.mp4") {
+    res.end(FILE_BODY);
+    return;
+  }
+  if (url === "/jobs/job_1") {
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ data: { ...JOB, output: { ...JOB.output, file: { url: `${base}/files/out.mp4` } } } }));
+    return;
+  }
+  if (url === "/auth/oauth2/token") {
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ access_token: "at_new", refresh_token: "rt_new", expires_in: 3600 }));
+    return;
+  }
+  if (url === "/mcp") {
+    const token = req.headers.authorization?.replace(/^Bearer /, "");
+    if (token === undefined || !validTokens.has(token)) {
+      res.statusCode = 401;
+      res.end(JSON.stringify({ error: { code: "UNAUTHORIZED" } }));
+      return;
+    }
+    // Stateless, one server per request: the shape the hosted server runs in.
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    await remoteServer().connect(transport);
+    await transport.handleRequest(req, res);
+    return;
+  }
+  res.statusCode = 404;
+  res.end();
+}
+
+beforeAll(async () => {
+  http = createServer((req, res) => void handle(req, res));
+  await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
+  base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+});
+afterAll(() => new Promise<void>((r) => http.close(() => r())));
+beforeEach(() => {
+  seen = [];
+  validTokens = new Set(["rb_test"]);
+});
+
+async function connect(config: Partial<ResolvedConfig> = {}, roots: string[] | null = null) {
   const { server, cleanup } = await createRendobarMcpServer({
-    config: { apiKey, apiBase: API_BASE, logLevel: "error" },
-    logger,
+    config: { apiKey: "rb_test", apiBase: base, logLevel: "error", ...config },
+    logger: createLogger({ level: "error" }),
   });
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();
   await server.connect(serverT);
-  const client = new Client({ name: "test", version: "1.0.0" });
+  const client = new Client({ name: "test", version: "1.0.0" }, { capabilities: roots === null ? {} : { roots: {} } });
+  if (roots !== null) {
+    client.setRequestHandler(ListRootsRequestSchema, () => ({ roots: roots.map((r) => ({ uri: pathToFileURL(r).href })) }));
+  }
   await client.connect(clientT);
-  return { client, cleanup };
-}
-
-describe("MCP server integration", () => {
-  it("declares tools + logging capabilities", async () => {
-    const { client, cleanup } = await makeClientServerPair();
-    const caps = client.getServerCapabilities();
-    expect(caps?.tools).toBeDefined();
-    expect(caps?.logging).toBeDefined();
-    await client.close();
-    await cleanup();
-  });
-
-  it("lists registered tools (7 expected: account + 5 jobs + upload)", async () => {
-    const { client, cleanup } = await makeClientServerPair();
-    const tools = await client.listTools();
-    const names = new Set(tools.tools.map((t) => t.name));
-    expect(names.has("get_account")).toBe(true);
-    expect(names.has("list_jobs")).toBe(true);
-    expect(names.has("get_job")).toBe(true);
-    expect(names.has("submit_job")).toBe(true);
-    expect(names.has("cancel_job")).toBe(true);
-    expect(names.has("list_job_types")).toBe(true);
-    expect(names.has("upload_file")).toBe(true);
-    await client.close();
-    await cleanup();
-  });
-
-  it("list_job_types calls GET /jobs/types and returns jobTypes + guidance", async () => {
-    const { client, cleanup } = await makeClientServerPair();
-    const result = await client.callTool({ name: "list_job_types", arguments: {} });
-    expect(result.isError).toBeFalsy();
-    expect(result.structuredContent).toMatchObject({
-      jobTypes: [
-        {
-          type: "raw.ffmpeg",
-          tag: "FFmpeg",
-          summary: "Run an FFmpeg command",
-          acceptsMedia: ["video", "image", "audio"],
-        },
-      ],
-    });
-    const content = result.structuredContent as { guidance: string };
-    expect(typeof content.guidance).toBe("string");
-    await client.close();
-    await cleanup();
-  });
-
-  it("get_account returns formatted balance + plan + limits", async () => {
-    const { client, cleanup } = await makeClientServerPair();
-    const result = await client.callTool({ name: "get_account", arguments: {} });
-    expect(result.isError).toBeFalsy();
-    expect(result.structuredContent).toMatchObject({
-      balance: "$5.00",
-      balanceUsd: 5.0,
-      plan: "pro",
-      isPro: true,
-      limits: {
-        concurrentJobs: 25,
-        maxFileSizeBytes: 2_147_483_648,
-      },
-    });
-    await client.close();
-    await cleanup();
-  });
-
-  it("list_jobs returns empty list when API returns empty", async () => {
-    const { client, cleanup } = await makeClientServerPair();
-    const result = await client.callTool({ name: "list_jobs", arguments: { limit: 10 } });
-    expect(result.isError).toBeFalsy();
-    expect(result.structuredContent).toMatchObject({ jobs: [], total: 0 });
-    await client.close();
-    await cleanup();
-  });
-
-  it("server-info instructions are exposed", async () => {
-    const { client, cleanup } = await makeClientServerPair();
-    const info = client.getServerVersion();
-    // Note: instructions are at the top-level Server-info per MCP spec.
-    // The Client class exposes them via getInstructions() or similar — check API.
-    // If not directly exposed, our previous handshake test confirms they ride through serverInfo.
-    expect(info?.name).toBe("rendobar");
-    await client.close();
-    await cleanup();
-  });
-
-  it("propagates ApiError from SDK as isError tool result", async () => {
-    msw.use(
-      http.get(`${API_BASE}/billing/state`, () => HttpResponse.json(
-        { error: { code: "INSUFFICIENT_CREDITS", message: "Not enough credits" } },
-        { status: 402 },
-      )),
-    );
-    const { client, cleanup } = await makeClientServerPair();
-    const result = await client.callTool({ name: "get_account", arguments: {} });
-    expect(result.isError).toBe(true);
-    const text = (result.content as Array<{ text: string }>)[0]?.text ?? "{}";
-    const payload = JSON.parse(text);
-    expect(payload.error.code).toBe("INSUFFICIENT_CREDITS");
-    await client.close();
-    await cleanup();
-  });
-
-  // Job types such as image.edit take a list of images, and compose takes a
-  // list of font objects. The tool schema must pass both through to the API.
-  it.each([
-    ["image.edit", { images: ["https://example.com/a.png", "https://example.com/b.png"] }],
-    ["compose", { fonts: [{ src: "https://example.com/Inter.ttf" }] }],
-    ["ffmpeg", { source: "https://example.com/a.mp4", sub: { content: "1\n00:00:00,000 --> 00:00:01,000\nhi" } }],
-  ])("submit_job accepts %s inputs with arrays and objects", async (type, inputs) => {
-    let sentInputs: unknown;
-    msw.use(
-      http.post(`${API_BASE}/jobs`, async ({ request }) => {
-        const body = (await request.json()) as { inputs?: unknown };
-        sentInputs = body.inputs;
-        return HttpResponse.json({ data: { id: "job_abc", status: "waiting" } }, { status: 201 });
-      }),
-    );
-    const { client, cleanup } = await makeClientServerPair();
-    await client.listTools(); // the client validates calls against the listed schema
-    const result = await client.callTool({ name: "submit_job", arguments: { type, inputs } });
-    expect(result.content).not.toContainEqual(
-      expect.objectContaining({ text: expect.stringContaining("Input validation error") }),
-    );
-    expect(result.isError).toBeFalsy();
-    expect(sentInputs).toEqual(inputs);
-    await client.close();
-    await cleanup();
-  });
-});
-
-describe("MCP server with rb login OAuth credentials", () => {
-  it("sends the OAuth access token as a Bearer token", async () => {
-    let auth: string | null = null;
-    msw.use(
-      http.get(`${API_BASE}/billing/state`, ({ request }) => {
-        auth = request.headers.get("authorization");
-        return HttpResponse.json(billingStateResponse);
-      }),
-    );
-    const { server, cleanup } = await createRendobarMcpServer({
-      config: {
-        apiKey: null,
-        oauth: { accessToken: "at_live", refreshToken: "rt_live", expiresAt: Date.now() + 3_600_000, credsPath: "/unused" },
-        apiBase: API_BASE,
-        logLevel: "error",
-      },
-      logger: createLogger({ level: "error" }),
-    });
-    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
-    await server.connect(serverT);
-    const client = new Client({ name: "test", version: "1.0.0" });
-    await client.connect(clientT);
-    const result = await client.callTool({ name: "get_account", arguments: {} });
-    expect(result.isError).toBeFalsy();
-    expect(auth).toBe("Bearer at_live");
-    await client.close();
-    await cleanup();
-  });
-
-  it("refreshes an expired session before the tool call", async () => {
-    const dir = await fs.mkdtemp(path.join(tmpdir(), "rendobar-mcp-oauth-int-"));
-    const credsPath = path.join(dir, "credentials.json");
-    await fs.writeFile(credsPath, JSON.stringify({ type: "oauth", accessToken: "at_old", refreshToken: "rt_old", expiresAt: 1 }));
-    let auth: string | null = null;
-    msw.use(
-      http.post(`${API_BASE}/auth/oauth2/token`, () =>
-        HttpResponse.json({ access_token: "at_new", refresh_token: "rt_new", expires_in: 3600 }),
-      ),
-      http.get(`${API_BASE}/billing/state`, ({ request }) => {
-        auth = request.headers.get("authorization");
-        return HttpResponse.json(billingStateResponse);
-      }),
-    );
-    const { server, cleanup } = await createRendobarMcpServer({
-      config: {
-        apiKey: null,
-        oauth: { accessToken: "at_old", refreshToken: "rt_old", expiresAt: 1, credsPath },
-        apiBase: API_BASE,
-        logLevel: "error",
-      },
-      logger: createLogger({ level: "error" }),
-    });
-    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
-    await server.connect(serverT);
-    const client = new Client({ name: "test", version: "1.0.0" });
-    await client.connect(clientT);
-    try {
-      const result = await client.callTool({ name: "get_account", arguments: {} });
-      expect(result.isError).toBeFalsy();
-      expect(auth).toBe("Bearer at_new");
-    } finally {
+  return {
+    client,
+    close: async () => {
       await client.close();
       await cleanup();
+    },
+  };
+}
+
+const textOf = (r: unknown): string =>
+  z.object({ content: z.array(z.object({ text: z.string() })) }).parse(r).content[0]?.text ?? "";
+
+describe("proxy of the remote MCP server", () => {
+  it("makes no network call until a tool is listed", async () => {
+    const { client, close } = await connect();
+    expect(client.getServerCapabilities()?.tools).toBeDefined();
+    expect(client.getInstructions()).toContain("save_output");
+    expect(seen).toEqual([]);
+    await close();
+  });
+
+  it("lists the remote tools unchanged plus upload_file and save_output", async () => {
+    const { client, close } = await connect();
+    const { tools } = await client.listTools();
+    expect(tools.slice(0, 2)).toEqual(REMOTE_TOOLS);
+    expect(tools.map((t) => t.name)).toEqual(["get_job", "submit_job", "upload_file", "save_output"]);
+    expect(tools.find((t) => t.name === "upload_file")?.description).not.toBe("remote copy");
+    expect(tools.find((t) => t.name === "save_output")?.annotations?.destructiveHint).toBe(true);
+    await close();
+  });
+
+  it("forwards a call and returns the remote result unchanged", async () => {
+    const { client, close } = await connect();
+    // Straight to a call, as a host with a cached tool list does. A raw request,
+    // because client.callTool would validate against the outputSchema itself.
+    const ok = await client.request(
+      { method: "tools/call", params: { name: "get_job", arguments: { jobId: "job_1" } } },
+      CallToolResultSchema,
+    );
+    expect(ok).toEqual(GET_JOB_RESULT);
+    const failed = await client.callTool({ name: "cancel_job", arguments: {} });
+    expect(failed).toEqual(FAILED_RESULT);
+    await close();
+  });
+
+  it("sends the API key and the client tag on every request to the remote", async () => {
+    const { client, close } = await connect();
+    await client.listTools();
+    await client.callTool({ name: "submit_job", arguments: {} });
+    const mcp = seen.filter((s) => s.path === "/mcp");
+    expect(mcp.length).toBeGreaterThan(1);
+    for (const s of mcp) {
+      expect(s.auth).toBe("Bearer rb_test");
+      expect(s.client).toBe("mcp/0.0.0-dev");
+    }
+    await close();
+  });
+
+  it("refreshes an expired rb login token and sends the new one", async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "rendobar-mcp-proxy-oauth-"));
+    const credsPath = path.join(dir, "credentials.json");
+    await fs.writeFile(credsPath, JSON.stringify({ type: "oauth", accessToken: "at_old", refreshToken: "rt_old", expiresAt: 1 }));
+    validTokens = new Set(["at_new"]);
+    const { client, close } = await connect({
+      apiKey: null,
+      oauth: { accessToken: "at_old", refreshToken: "rt_old", expiresAt: 1, credsPath },
+    });
+    try {
+      expect(await client.callTool({ name: "get_job", arguments: {} })).toEqual(GET_JOB_RESULT);
+      expect(seen.filter((s) => s.path === "/mcp").every((s) => s.auth === "Bearer at_new")).toBe(true);
+    } finally {
+      await close();
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
 });
 
-// Regression for the Glama "No tools" failure: a directory crawler launches the
-// server with NO credentials and calls tools/list. The server must boot and
-// advertise all tools anyway, then fail cleanly only when a tool is executed.
-describe("MCP server boots without an API key", () => {
-  it("still lists all 7 tools when started keyless", async () => {
-    const { client, cleanup } = await makeClientServerPair(null);
-    const tools = await client.listTools();
-    const names = new Set(tools.tools.map((t) => t.name));
-    for (const name of [
-      "get_account",
-      "list_jobs",
-      "get_job",
-      "submit_job",
-      "cancel_job",
-      "list_job_types",
-      "upload_file",
-      "list_storage",
-      "list_storage_files",
-    ]) {
-      expect(names.has(name)).toBe(true);
-    }
-    await client.close();
-    await cleanup();
+describe("when the remote is not usable", () => {
+  it("lists only the local tools and explains the missing key on call", async () => {
+    const { client, close } = await connect({ apiKey: null });
+    expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["upload_file", "save_output"]);
+    const r = await client.callTool({ name: "get_job", arguments: {} });
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toContain("RENDOBAR_API_KEY");
+    expect(seen).toEqual([]);
+    await close();
   });
 
-  it("returns a clear error (no network call) when a tool runs without a key", async () => {
-    const { client, cleanup } = await makeClientServerPair(null);
-    const result = await client.callTool({ name: "get_account", arguments: {} });
-    expect(result.isError).toBe(true);
-    const text = (result.content as Array<{ text: string }>)[0]?.text ?? "";
-    expect(text).toContain("RENDOBAR_API_KEY");
-    await client.close();
-    await cleanup();
+  it("reports a rejected key as UNAUTHORIZED, not a crash", async () => {
+    const { client, close } = await connect({ apiKey: "rb_revoked" });
+    expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["upload_file", "save_output"]);
+    const r = await client.callTool({ name: "get_job", arguments: {} });
+    expect(r.isError).toBe(true);
+    expect(JSON.parse(textOf(r))).toMatchObject({ error: { code: "UNAUTHORIZED", retryable: false } });
+    await close();
+  });
+
+  it("reports an unreachable remote as REMOTE_UNAVAILABLE", async () => {
+    const { client, close } = await connect({ apiBase: "http://127.0.0.1:1" });
+    expect((await client.listTools()).tools).toHaveLength(2);
+    const r = await client.callTool({ name: "get_job", arguments: {} });
+    expect(JSON.parse(textOf(r))).toMatchObject({ error: { code: "REMOTE_UNAVAILABLE", retryable: true } });
+    await close();
+  });
+
+  it("does not cache a failed connect", async () => {
+    validTokens = new Set();
+    const { client, close } = await connect();
+    expect((await client.listTools()).tools).toHaveLength(2);
+    validTokens = new Set(["rb_test"]);
+    expect((await client.listTools()).tools).toHaveLength(4);
+    await close();
+  });
+});
+
+describe("save_output", () => {
+  let root: string;
+  let outside: string;
+
+  beforeAll(async () => {
+    root = await fs.mkdtemp(path.join(tmpdir(), "rendobar-mcp-save-"));
+    outside = await fs.mkdtemp(path.join(tmpdir(), "rendobar-mcp-save-out-"));
+  });
+  afterAll(async () => {
+    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(outside, { recursive: true, force: true });
+  });
+
+  async function save(args: Record<string, unknown>, roots: string[] | null = [root]) {
+    const { client, close } = await connect({}, roots);
+    const r = await client.callTool({ name: "save_output", arguments: { url: `${base}/files/out.mp4`, ...args } });
+    await close();
+    return r;
+  }
+
+  it("streams an output URL to a file inside the roots, with no credentials", async () => {
+    const target = path.join(root, "a.mp4");
+    const r = await save({ path: target });
+    expect(r.isError).toBeFalsy();
+    expect(r.structuredContent).toEqual({ path: await fs.realpath(target), sizeBytes: FILE_BODY.length });
+    expect(await fs.readFile(target, "utf8")).toBe(FILE_BODY);
+    expect(seen.find((s) => s.path === "/files/out.mp4")?.auth).toBeUndefined();
+  });
+
+  it("saves a completed job's output by jobId", async () => {
+    const target = path.join(root, "job.mp4");
+    const r = await save({ url: undefined, jobId: "job_1", path: target });
+    expect(r.isError).toBeFalsy();
+    expect(await fs.readFile(target, "utf8")).toBe(FILE_BODY);
+  });
+
+  it("saves under the URL's file name when the path is a directory", async () => {
+    const dir = await fs.mkdtemp(path.join(root, "d-"));
+    expect((await save({ path: dir })).isError).toBeFalsy();
+    expect(await fs.readFile(path.join(dir, "out.mp4"), "utf8")).toBe(FILE_BODY);
+  });
+
+  it("keeps an existing file unless overwrite is true", async () => {
+    const target = path.join(root, "keep.mp4");
+    await fs.writeFile(target, "old");
+    const r = await save({ path: target });
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toMatch(/already exists/);
+    expect(await fs.readFile(target, "utf8")).toBe("old");
+    expect((await save({ path: target, overwrite: true })).isError).toBeFalsy();
+    expect(await fs.readFile(target, "utf8")).toBe(FILE_BODY);
+    expect((await fs.readdir(root)).some((f) => f.endsWith(".part"))).toBe(false);
+  });
+
+  it("refuses a path outside the client's roots", async () => {
+    const r = await save({ path: path.join(outside, "x.mp4") });
+    expect(textOf(r)).toMatch(/outside the allowed MCP roots/);
+  });
+
+  it("refuses a path outside the working directory when the client shares no roots", async () => {
+    const r = await save({ path: path.join(outside, "x.mp4") }, null);
+    expect(textOf(r)).toMatch(/outside the working directory/);
+  });
+
+  it("refuses a secret file name", async () => {
+    const r = await save({ path: path.join(root, ".env") });
+    expect(textOf(r)).toMatch(/reserved for secrets/);
+    await expect(fs.stat(path.join(root, ".env"))).rejects.toThrow();
+  });
+
+  it("refuses a URL that is not a Rendobar output", async () => {
+    const r = await save({ url: "https://example.com/out.mp4", path: path.join(root, "e.mp4") });
+    expect(textOf(r)).toMatch(/Only Rendobar output URLs/);
+  });
+
+  it("refuses jobId and url together", async () => {
+    const r = await save({ jobId: "job_1", path: path.join(root, "both.mp4") });
+    expect(textOf(r)).toMatch(/exactly one of jobId or url/);
   });
 });

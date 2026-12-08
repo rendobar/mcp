@@ -1,25 +1,7 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { registerToolDef } from "./util.js";
-import { accountTools } from "./account.js";
-import { jobTools } from "./jobs.js";
 import { uploadTools } from "./uploads.js";
-import { storageTools } from "./storage.js";
-import type { RendobarContext } from "../context.js";
+import { outputTools } from "./outputs.js";
+import type { AnyToolDef } from "./util.js";
 
-// Registration is pure and offline: no tool description depends on live API
-// state, so startup makes no network call (cold-start budget, and a registry
-// outage can never shape what the server advertises).
-export function registerTools(server: McpServer, ctx: RendobarContext): void {
-  for (const tool of accountTools()) {
-    registerToolDef(server, ctx, tool);
-  }
-  for (const tool of jobTools()) {
-    registerToolDef(server, ctx, tool);
-  }
-  for (const tool of uploadTools()) {
-    registerToolDef(server, ctx, tool);
-  }
-  for (const tool of storageTools()) {
-    registerToolDef(server, ctx, tool);
-  }
-}
+// The tools that need this machine's disk. Every other tool is the hosted
+// server's, proxied as-is (see remote.ts), so there is one definition of each.
+export const LOCAL_TOOLS: readonly AnyToolDef[] = [...uploadTools(), ...outputTools()];

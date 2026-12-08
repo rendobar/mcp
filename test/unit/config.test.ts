@@ -63,6 +63,14 @@ describe("parseConfig", () => {
     expect(cfg.apiBase).toBe("https://staging");
   });
 
+  it("RENDOBAR_API_BASE sits between the flag and the file", async () => {
+    await fs.writeFile(credsFile, JSON.stringify({ apiKey: "rb_x", apiBase: "https://prod" }));
+    const env = { RENDOBAR_API_BASE: "https://env" };
+    expect((await parseConfig({ argv: [], env, credsPath: credsFile })).apiBase).toBe("https://env");
+    const flagged = await parseConfig({ argv: ["--api-base=https://flag"], env, credsPath: credsFile });
+    expect(flagged.apiBase).toBe("https://flag");
+  });
+
   it("uses default apiBase when none in any source", async () => {
     const cfg = await parseConfig({
       argv: [],

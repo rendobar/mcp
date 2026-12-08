@@ -7,8 +7,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const binPath = path.resolve(here, "..", "..", "dist", "bin.js");
 
 describe("stdout-pollution", () => {
-  it("server emits only JSON-RPC frames on stdout during initialize handshake", async () => {
-    const child = spawn("node", [binPath], {
+  it("server emits only JSON-RPC frames on stdout through initialize and tools/list", async () => {
+    // An unreachable remote: tools/list then logs the failure, which must go to stderr.
+    const child = spawn("node", [binPath, "--api-base=http://127.0.0.1:1"], {
       env: { ...process.env, RENDOBAR_API_KEY: "rb_test_dummy" },
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -30,15 +31,17 @@ describe("stdout-pollution", () => {
       },
     };
     child.stdin.write(JSON.stringify(req) + "\n");
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }) + "\n");
 
-    // Wait until at least one full JSON-RPC frame (ending in \n) arrives. Windows
+    // Wait until both responses (each ending in \n) arrive. Windows
     // CI runners are slow — bump ceiling to 10 s. Local typically responds in <500ms.
     const RESPONSE_TIMEOUT_MS = 10_000;
     await new Promise<void>((resolve, reject) => {
       const start = Date.now();
       const tick = (): void => {
         const collected = stdoutChunks.join("");
-        if (collected.includes("\n")) {
+        if (collected.split("\n").length > 2) {
           resolve();
           return;
         }
@@ -73,6 +76,9 @@ describe("stdout-pollution", () => {
       const obj = parsed as { jsonrpc?: string };
       expect(obj.jsonrpc).toBe("2.0");
     }
+
+    const list = lines.map((l) => JSON.parse(l) as { id?: number; result?: { tools: { name: string }[] } }).find((m) => m.id === 2);
+    expect(list?.result?.tools.map((t) => t.name)).toEqual(["upload_file", "save_output"]);
 
     // Stderr is allowed (logger writes there). It should contain at least the ready log.
     // We don't assert content, just that nothing pollutes stdout.

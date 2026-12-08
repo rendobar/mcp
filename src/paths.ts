@@ -90,6 +90,42 @@ export async function resolveSafe(input: string, opts: ResolveOptions): Promise<
   return real;
 }
 
+/**
+ * Where save_output may write: inside the client's roots, or inside cwd when the
+ * client declares none. The file need not exist, so the parent is realpath'd and
+ * the name joined back on. An existing directory gets `fallbackName` inside it.
+ * The denylist applies here too: a download must not plant a .env or an ssh key.
+ */
+export async function resolveSaveTarget(
+  input: string,
+  fallbackName: string,
+  opts: ResolveOptions,
+): Promise<string> {
+  let absolute = path.resolve(opts.cwd, input);
+  const existing = await fs.lstat(absolute).catch(() => null);
+  if (existing?.isDirectory()) absolute = path.join(absolute, fallbackName);
+  const target = path.join(await fs.realpath(path.dirname(absolute)), path.basename(absolute));
+
+  const allowed = await Promise.all(
+    (opts.roots ?? [opts.cwd]).map((r) => fs.realpath(r).catch(() => null)),
+  );
+  if (!allowed.some((r) => r !== null && isInside(target, r))) {
+    throw new Error(
+      opts.roots === undefined
+        ? `Path is outside the working directory: ${path.basename(target)}`
+        : `Path is outside the allowed MCP roots: ${path.basename(target)}`,
+    );
+  }
+  if (looksSecret(target)) {
+    throw new Error(`Refusing to write ${path.basename(target)}: the name is reserved for secrets.`);
+  }
+  // A symlink at the target would point the write somewhere unchecked.
+  if ((await fs.lstat(target).catch(() => null))?.isSymbolicLink()) {
+    throw new Error(`Refusing to write through a symlink: ${path.basename(target)}`);
+  }
+  return target;
+}
+
 // path.relative, not a prefix check: a root of "/" or "C:\" already ends in a
 // separator, and "/a/bc" must not count as inside "/a/b".
 function isInside(file: string, root: string): boolean {

@@ -99,7 +99,7 @@ export async function parseConfig(opts: ParseConfigOptions): Promise<ResolvedCon
   const fileCreds = await readCredsFile(opts.credsPath);
 
   const rawKey = flagKey ?? opts.env.RENDOBAR_API_KEY ?? fileCreds.apiKey;
-  const apiBase = flagBase ?? fileCreds.apiBase ?? DEFAULT_API_BASE;
+  const apiBase = flagBase ?? opts.env.RENDOBAR_API_BASE ?? fileCreds.apiBase ?? DEFAULT_API_BASE;
 
   // A missing key is NOT an error: the server boots keyless so tools can be
   // listed (tool execution then fails with a clear message — see getSdk). But a

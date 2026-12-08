@@ -4,7 +4,7 @@ Guide for agents and humans working on the Rendobar MCP server. Companion to the
 
 ## TL;DR
 
-- **What this is**: the local stdio Model Context Protocol server for Rendobar. Single ESM bundle, ~6 tools, public, MIT.
+- **What this is**: the local stdio Model Context Protocol server for Rendobar. Single ESM bundle, public, MIT. Proxies the hosted MCP server's tools and adds `upload_file` and `save_output`.
 - **SDK source**: lives in the [rendobar/rendobar](https://github.com/rendobar/rendobar) monorepo under `packages/sdk/`. Consumed here as `@rendobar/sdk` from npm.
 - **Release**: conventional commits → release-please → npm publish with provenance + `.mcpb` GitHub Release asset + official MCP registry.
 - **No manual tags, no manual version bumps.** release-please owns them.

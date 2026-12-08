@@ -13,7 +13,7 @@
 
 import { PostHog } from "posthog-node";
 import { instrument } from "@posthog/mcp";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { Logger } from "./logger.js";
 
 // Public write-only PostHog project token, injected at build (tsup define).
@@ -54,7 +54,7 @@ export function redactToolPayloads(properties: Record<string, unknown>): Record<
  * flushes + shuts the client down, or null when analytics is disabled/opted out.
  */
 export function setupMcpAnalytics(
-  server: McpServer,
+  server: Server,
   logger: Logger,
 ): (() => Promise<void>) | null {
   if (!analyticsEnabled()) return null;

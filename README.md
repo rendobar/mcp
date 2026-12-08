@@ -115,7 +115,7 @@ what the chosen model can actually render.
 
 ## The rest of the surface
 
-Six more tools, and the prompts that reach them.
+More tools, and the prompts that reach them.
 
 > **You:** What can Rendobar actually do?
 
@@ -175,18 +175,16 @@ The buckets connected on the Storage page, without the endpoint or region an
 agent has no use for. Use the id in `destinations`, or as
 `storage://<id>/<path>` in any input.
 
-> **You:** What's already in the archive bucket?
+> **You:** Put the result in my project folder.
 
 ```jsonc
-list_storage_files { "storageId": "raw-archive" }
-// → { "folders": [ { "prefix": "2026/", "uri": "storage://raw-archive/2026/" } ],
-//     "files": [ { "key": "notes.txt", "size": 800, "lastModified": "2026-09-01T00:00:00.000Z",
-//                  "uri": "storage://raw-archive/notes.txt" } ],
-//     "cursor": null }
+save_output { "jobId": "job_9f2a", "path": "./renders" }
+// → { "path": "/home/you/project/renders/out.mp4", "sizeBytes": 4812331 }
 ```
 
-Every entry carries its own `storage://` uri, ready to hand straight to
-`submit_job`. Pass a folder's prefix to go one level deeper.
+Streams the file to disk. The path must be inside the client's MCP roots, or
+the working directory when the client shares none, and an existing file is kept
+unless you pass `overwrite: true`.
 
 ## Install
 
@@ -283,9 +281,20 @@ Runs on **macOS, Linux and Windows**. Every release is tested on all three in CI
 
 ## Tools
 
+Two tools run on your machine, because they need its disk:
+
 | Tool | Purpose |
 |---|---|
 | `upload_file` | Upload a local file. Returns a URL to use in `submit_job`. Limited to the client's MCP roots when it shares any, and refuses secret files (`.env`, keys, credentials, `.ssh`). |
+| `save_output` | Download a completed job's output, or a Rendobar output URL, to a local path inside the client's MCP roots (or the working directory). Never overwrites unless `overwrite: true`, and refuses secret file names. |
+
+Every other tool is the hosted server's. On the first `tools/list` this package
+connects to `https://api.rendobar.com/mcp` with your credentials and lists its
+tools as they are, with the same names, schemas and annotations, then forwards each call and
+returns the result unchanged. The two servers cannot drift. The main ones:
+
+| Tool | Purpose |
+|---|---|
 | `list_job_types` | Every active job type, read live. Call this first. |
 | `submit_job` | Submit a job of any type. |
 | `get_job` | Status and result. Pass `wait: true` to long-poll for ~50s. |
@@ -293,7 +302,10 @@ Runs on **macOS, Linux and Windows**. Every release is tested on all three in CI
 | `cancel_job` | Cancel a waiting, dispatched or running job. |
 | `get_account` | Balance, plan limits, active job count. |
 | `list_storage` | Buckets connected on the Storage page, for `storage://` inputs and `destinations`. |
-| `list_storage_files` | Folders and files in a connected bucket, each with its `storage://` URI. |
+
+If the hosted server cannot be reached, or rejects your credentials, the list
+holds only the two local tools, and calling a hosted tool returns an error that
+says which.
 
 ## Job types
 
@@ -323,7 +335,7 @@ A `submit_job` input can point at a previous job's output, so a multi-step edit 
 
 ### Your own storage
 
-A file in a bucket connected on the [Storage page](https://app.rendobar.com/storage) is an input as `storage://<id>/<path>`. Add `destinations: ["storage://<id>"]` to `submit_job` and the output is written back to the bucket once the job completes, reported per bucket in `get_job`'s `deliveries`. `list_storage` gives the ids and `list_storage_files` the paths. An API key made before September 13, 2026 cannot read storage, so create a new one. Credentials saved by `rb login` need a fresh `rb login` once `rb` asks for storage access.
+A file in a bucket connected on the [Storage page](https://app.rendobar.com/storage) is an input as `storage://<id>/<path>`. Add `destinations: ["storage://<id>"]` to `submit_job` and the output is written back to the bucket once the job completes, reported per bucket in `get_job`'s `deliveries`. `list_storage` gives the ids. An API key made before September 13, 2026 cannot read storage, so create a new one. Credentials saved by `rb login` need a fresh `rb login` once `rb` asks for storage access.
 
 ## Authentication
 
@@ -335,7 +347,7 @@ Three sources, first match wins:
 
 Installed as a `.mcpb` extension, the key goes in the extension's own settings field and none of the three above apply.
 
-The server starts without a key so clients and directories can list its tools, and it makes no network call at startup. Nothing it advertises depends on the registry, so the job type list can never be baked into a build. `list_job_types` reads it live instead, and because `GET /jobs/types` is public it answers without a key at all. Every other tool returns a clear error until a key is set.
+The server starts without a key and makes no network call at startup. It first reaches the hosted server when a client lists or calls a tool. Without a key it lists only `upload_file` and `save_output`, and a call to any other tool returns a clear error until a key is set. `--api-base=<url>` or `RENDOBAR_API_BASE` points it at another Rendobar API, for staging.
 
 If you do not need Rendobar to read files off your machine, the hosted server at `https://api.rendobar.com/mcp` signs you in through the browser and there is no key to manage. The local server exists for disk access, and the key is the price of it.
 
@@ -358,7 +370,7 @@ DO_NOT_TRACK=1        # or RENDOBAR_TELEMETRY=0
 
 **Windows can't find `npx`.** Use `"command": "npx.cmd"` if your client doesn't resolve it.
 
-**Tools appear but calls fail with "No Rendobar API key configured".** Expected with no key set. The server advertises tools so clients can list them, but calls need credentials. Set `RENDOBAR_API_KEY`, pass `--api-key`, or run `rb login`. Startup logs a `no_api_key` warning to stderr.
+**Only `upload_file` and `save_output` are listed.** The hosted tools are missing when no key is set, the key was rejected, or `api.rendobar.com` could not be reached. Calling a hosted tool returns the reason. Set `RENDOBAR_API_KEY`, pass `--api-key`, or run `rb login`. Startup logs a `no_api_key` warning to stderr when no key is set.
 
 **Calls that used to work start failing.** Check [status.rendobar.com](https://status.rendobar.com) for an incident before changing your setup.
 

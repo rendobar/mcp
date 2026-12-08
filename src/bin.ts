@@ -15,7 +15,8 @@ Usage:
 
 Options:
   --api-key=<key>     API key (overrides env and credentials file)
-  --api-base=<url>    API base URL (default: https://api.rendobar.com)
+  --api-base=<url>    API base URL, also RENDOBAR_API_BASE (default: https://api.rendobar.com).
+                      Tools other than upload_file and save_output come from <url>/mcp
   --help              Show this help and exit
   --version           Print version and exit
 
@@ -105,8 +106,8 @@ async function main(): Promise<void> {
     logger.warn({
       msg: "no_api_key",
       detail:
-        "Started without an API key. Tools are listed but will fail when called. " +
-        "Set RENDOBAR_API_KEY to enable them.",
+        "Started without an API key. Only upload_file and save_output are listed, and " +
+        "upload_file fails when called. Set RENDOBAR_API_KEY or run 'rb login'.",
     });
   }
 
