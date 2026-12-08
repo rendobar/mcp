@@ -42,6 +42,18 @@ function hang(signal: AbortSignal | null | undefined, onAbort: () => void): Prom
   });
 }
 
+/** An SSE reply whose headers arrive at once and whose events never do, as a slow hosted tool's. */
+function sseHang(signal: AbortSignal | null | undefined, onStart: () => void): Response {
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      onStart();
+      // Real fetch errors the body when its signal aborts; the stub does the same.
+      signal?.addEventListener("abort", () => controller.error(signal.reason));
+    },
+  });
+  return new Response(body, { headers: { "content-type": "text/event-stream" } });
+}
+
 /** A fake hosted server and storage, behind a stubbed global fetch. */
 function fakeRemote(opts: { tools?: string[]; partSize?: number; putUrl?: string } = {}) {
   const state: {
@@ -54,6 +66,7 @@ function fakeRemote(opts: { tools?: string[]; partSize?: number; putUrl?: string
     holdPuts?: boolean;
     putAborted?: boolean;
     callAborted?: boolean;
+    sseStarted?: boolean;
   } = {};
   const seen: Seen[] = [];
   const calls: Rpc[] = [];
@@ -109,6 +122,7 @@ function fakeRemote(opts: { tools?: string[]; partSize?: number; putUrl?: string
     const rpc = Rpc.parse(JSON.parse(bodyText(body)));
     calls.push(rpc);
     if (rpc.method === "tools/call" && rpc.params?.name === "slow") return hang(init.signal, () => (state.callAborted = true));
+    if (rpc.method === "tools/call" && rpc.params?.name === "slow_sse") return sseHang(init.signal, () => (state.sseStarted = true));
     if (rpc.method === "tools/call" && rpc.params?.name === "upload_media" && state.uploadStatus !== undefined) {
       return new Response("Too many requests.", { status: state.uploadStatus, headers: { "retry-after": "3" } });
     }
@@ -118,6 +132,7 @@ function fakeRemote(opts: { tools?: string[]; partSize?: number; putUrl?: string
   return { seen, calls, state };
 }
 
+/** `roots` are root URIs the client lists, when it declares the roots capability. */
 async function connect(roots?: string[]) {
   const [clientT, local] = InMemoryTransport.createLinkedPair();
   await startProxy({
@@ -128,7 +143,7 @@ async function connect(roots?: string[]) {
   });
   const client = new Client({ name: "test", version: "1" }, roots ? { capabilities: { roots: {} } } : {});
   if (roots) {
-    client.setRequestHandler(ListRootsRequestSchema, () => ({ roots: roots.map((r) => ({ uri: pathToFileURL(r).href })) }));
+    client.setRequestHandler(ListRootsRequestSchema, () => ({ roots: roots.map((uri) => ({ uri })) }));
   }
   await client.connect(clientT);
   return client;
@@ -241,6 +256,26 @@ describe("tools/call", () => {
     await vi.waitFor(() => expect(calls.some((c) => c.method === "notifications/cancelled")).toBe(true));
   });
 
+  it("answers an SSE reply that times out with a retryable timeout error", async () => {
+    const { state } = fakeRemote();
+    const client = await connect();
+    // Stand-in timers, so the test fires the timeout instead of waiting 120 s.
+    const timers: AbortController[] = [];
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+      const timer = new AbortController();
+      timers.push(timer);
+      return timer.signal;
+    });
+    const call = rpcError(client.callTool({ name: "slow_sse", arguments: {} }));
+    await vi.waitFor(() => expect(state.sseStarted).toBe(true));
+    timers.at(-1)?.abort(new DOMException("The operation timed out.", "TimeoutError"));
+
+    const err = await call;
+    expect(err.message).toMatch(/did not answer in time/);
+    expect(err.data).toEqual({ retryable: true });
+    timeout.mockRestore();
+  });
+
   it("gives every forwarded request a timeout, longer for calls that wait", async () => {
     const { seen } = fakeRemote();
     const timeout = vi.spyOn(AbortSignal, "timeout");
@@ -345,7 +380,7 @@ describe("upload_file", () => {
     await fs.mkdir(inside, { recursive: true });
     await fs.writeFile(path.join(inside, "ok.bin"), "ok");
     await fs.writeFile(path.join(tmp, "outside.bin"), "no");
-    const client = await connect([inside]);
+    const client = await connect([pathToFileURL(inside).href]);
 
     const refused = await client.callTool({ name: "upload_file", arguments: { path: path.join(tmp, "outside.bin") } });
     expect(refused.isError).toBe(true);
@@ -354,6 +389,19 @@ describe("upload_file", () => {
 
     const allowed = await client.callTool({ name: "upload_file", arguments: { path: path.join(inside, "ok.bin") } });
     expect(allowed.isError).toBeUndefined();
+  });
+
+  it("allows no path when the client declares roots but lists no file: root", async () => {
+    for (const roots of [[], ["https://example.test/repo"]]) {
+      const { calls } = fakeRemote();
+      await fs.writeFile(path.join(tmp, "any.bin"), "x");
+      const client = await connect(roots);
+      const result = await client.callTool({ name: "upload_file", arguments: { path: path.join(tmp, "any.bin") } });
+      // An empty list fails the roots check; a non-file: root fails the SDK's own root schema.
+      expect(toolError(result).message).toMatch(/outside the allowed MCP roots|could not list its roots/);
+      expect(calls.some((c) => c.method === "tools/call")).toBe(false);
+      vi.unstubAllGlobals();
+    }
   });
 
   it("stops the upload when the client cancels the call", async () => {

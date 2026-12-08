@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
@@ -33,6 +34,8 @@ export interface Proxy {
   /** Ends the hosted session (bounded) and closes both sides. */
   close(): Promise<void>;
 }
+
+const Retryable = z.object({ retryable: z.boolean() });
 
 /** How long a forwarded request may take. Calls that ask the server to wait get longer. */
 const REQUEST_TIMEOUT_MS = 120_000;
@@ -79,9 +82,13 @@ export async function startProxy({ local, url, headers, logger }: ProxyOptions):
     if (request === undefined) return fetch(input, init);
     const abort = new AbortController();
     inflight.set(request.id, abort);
-    const signals = [abort.signal, AbortSignal.timeout(timeoutFor(request))];
-    if (init?.signal) signals.push(init.signal);
-    const res = await fetch(input, { ...init, signal: AbortSignal.any(signals) });
+    const ended = AbortSignal.any([abort.signal, AbortSignal.timeout(timeoutFor(request))]);
+    // Once an SSE reply has started, send() has already resolved, so nothing else would see this
+    // abort: end the request here. The identity check skips a request that was answered meanwhile.
+    ended.addEventListener("abort", () => {
+      if (inflight.get(request.id) === abort) fail(request.id, ended.reason);
+    }, { once: true });
+    const res = await fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([ended, init.signal]) : ended });
     if (res.status === 429) retryAfter.set(request.id, res.headers.get("retry-after") ?? "");
     return res;
   };
@@ -92,27 +99,40 @@ export async function startProxy({ local, url, headers, logger }: ProxyOptions):
     local.send(msg).catch((err: unknown) => logger.error({ msg: "stdio_send_failed", err: String(err) }));
   };
 
-  /** Clears a finished request's bookkeeping and returns how it failed, if it did. */
-  const finish = (id: RequestId, err?: unknown): Failure | undefined => {
+  /** Clears a finished request's bookkeeping and returns its Retry-After, if a 429 left one. */
+  const finish = (id: RequestId): string | undefined => {
     waiting.delete(id);
     inflight.delete(id);
+    watched.delete(id);
     const after = retryAfter.get(id);
     retryAfter.delete(id);
-    return err === undefined ? undefined : describeFailure(err, after);
+    return after;
+  };
+
+  /**
+   * Ends a request the hosted server will not answer: a failed or aborted HTTP call, or a timeout.
+   * Runs once, whichever path sees it first. A cancelled request gets no answer (MCP cancellation
+   * rules); any other gets a JSON-RPC error, sent to the client or to the proxy's own caller.
+   */
+  const fail = (id: RequestId, err: unknown): void => {
+    if (!waiting.has(id)) return;
+    const { message, ...data } = describeFailure(err, finish(id));
+    if (cancelled.delete(id)) return;
+    const answer: JSONRPCMessage = { jsonrpc: "2.0", id, error: { code: ErrorCode.InternalError, message, data } };
+    const settle = own.get(id);
+    if (settle) {
+      own.delete(id);
+      settle(answer);
+      return;
+    }
+    toLocal(answer);
   };
 
   const forward = (msg: JSONRPCMessage): void => {
     if (isJSONRPCRequest(msg)) waiting.add(msg.id);
     remote.send(msg).catch((err: unknown) => {
-      if (!isJSONRPCRequest(msg)) {
-        logger.warn({ msg: "forward_failed", method: "method" in msg ? msg.method : null, err: String(err) });
-        return;
-      }
-      const failure = finish(msg.id, err);
-      watched.delete(msg.id);
-      if (cancelled.delete(msg.id) || failure === undefined) return;
-      const { message, ...data } = failure;
-      toLocal({ jsonrpc: "2.0", id: msg.id, error: { code: ErrorCode.InternalError, message, data } });
+      if (isJSONRPCRequest(msg)) fail(msg.id, err);
+      else logger.warn({ msg: "forward_failed", method: "method" in msg ? msg.method : null, err: String(err) });
     });
   };
 
@@ -126,7 +146,7 @@ export async function startProxy({ local, url, headers, logger }: ProxyOptions):
       waiting.add(id);
       own.set(id, (msg) => {
         if (isJSONRPCErrorResponse(msg)) {
-          reject(new CallError(msg.error.message, false));
+          reject(new CallError(msg.error.message, Retryable.safeParse(msg.error.data).data?.retryable ?? false));
           return;
         }
         if (!isJSONRPCResultResponse(msg)) return;
@@ -138,23 +158,21 @@ export async function startProxy({ local, url, headers, logger }: ProxyOptions):
         "abort",
         () => {
           if (!own.delete(id)) return;
-          waiting.delete(id);
+          cancelled.add(id);
           inflight.get(id)?.abort();
           remote.send({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } }).catch(() => undefined);
           reject(new CallError("Upload cancelled.", false));
         },
         { once: true },
       );
-      remote.send({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }).catch((err: unknown) => {
-        const failure = finish(id, err);
-        if (!own.delete(id) || failure === undefined) return;
-        reject(new CallError(failure.message, failure.retryable));
-      });
+      remote.send({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }).catch((err: unknown) => fail(id, err));
     });
 
   /** The client's roots as paths, or undefined when it has none to enforce. */
   const listRoots = async (signal: AbortSignal): Promise<string[] | undefined> => {
     if (!clientHasRoots) return undefined;
+    // An aborted signal never fires "abort" again, so the wait below would hang until the client answered.
+    if (signal.aborted) throw new CallError("Upload cancelled.", false);
     const id = `rendobar-mcp-${++ownIds}`;
     const answer = await new Promise<JSONRPCMessage>((resolve, reject) => {
       asked.set(id, resolve);
@@ -170,6 +188,7 @@ export async function startProxy({ local, url, headers, logger }: ProxyOptions):
     const parsed = isJSONRPCResultResponse(answer) ? ListRootsResultSchema.safeParse(answer.result) : undefined;
     // Fail closed: a client that declares roots and cannot list them gets no upload.
     if (!parsed?.success) throw new CallError("The client could not list its roots.", false);
+    // A declared list with no file: roots allows no path, so an empty result is returned as is and enforced.
     return parsed.data.roots.flatMap((root) => (root.uri.startsWith("file:") ? [fileURLToPath(root.uri)] : []));
   };
 
@@ -224,16 +243,17 @@ export async function startProxy({ local, url, headers, logger }: ProxyOptions):
     if (isJSONRPCResultResponse(msg) || isJSONRPCErrorResponse(msg)) {
       const id = msg.id;
       if (id !== undefined) {
+        // An answer to a request that already ended (cancelled, timed out) has no one waiting.
+        if (!waiting.has(id)) return;
+        const method = watched.get(id);
         finish(id);
+        if (cancelled.delete(id)) return;
         const settle = own.get(id);
         if (settle) {
           own.delete(id);
           settle(msg);
           return;
         }
-        if (cancelled.delete(id)) return;
-        const method = watched.get(id);
-        watched.delete(id);
         if (method !== undefined && isJSONRPCResultResponse(msg)) {
           const result = msg.result;
           if (method === "initialize" && typeof result.protocolVersion === "string") {
@@ -271,7 +291,12 @@ export async function startProxy({ local, url, headers, logger }: ProxyOptions):
     },
     async close() {
       // Bounded: a slow network must not hold up the client's shutdown.
-      await Promise.race([remote.terminateSession().catch(() => undefined), new Promise((r) => setTimeout(r, 2000))]);
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        remote.terminateSession().catch(() => undefined),
+        new Promise((r) => (timer = setTimeout(r, 2000))),
+      ]);
+      clearTimeout(timer);
       closeBoth();
     },
   };
