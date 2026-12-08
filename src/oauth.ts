@@ -13,6 +13,8 @@ const REFRESH_BUFFER_MS = 60_000;
 // under it, so a live holder is never broken.
 const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 15_000;
+// Every tool call waits on a refresh in progress, so it must not hang.
+const REFRESH_TIMEOUT_MS = 10_000;
 const SESSION_EXPIRED =
   "Your Rendobar login has expired. Run 'rb login' to sign in again, then retry.";
 
@@ -58,21 +60,30 @@ async function refreshLocked(ctx: RendobarContext, session: OAuthSession): Promi
   if (isFresh(current)) return use(ctx, current);
   if (current.refreshToken === null) throw new ConfigError(SESSION_EXPIRED);
 
-  const res = await fetch(`${ctx.config.apiBase}/auth/oauth2/token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "refresh_token",
-      refresh_token: current.refreshToken,
-      client_id: CLI_CLIENT_ID,
-    }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${ctx.config.apiBase}/auth/oauth2/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: current.refreshToken,
+        client_id: CLI_CLIENT_ID,
+      }),
+      signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
+    });
+  } catch (e) {
+    throw new ConfigError(`Could not reach Rendobar to refresh your login (${String(e)}). Retry in a moment.`);
+  }
   if (!res.ok) {
     // The CLI takes no lock, so it may have used the same refresh token first.
     // Its result is in the file. Unlike the CLI, never delete the file.
     const latest = oauthFromCreds(await readCredsFile(session.credsPath), session.credsPath);
     if (latest !== null && isFresh(latest)) return use(ctx, latest);
-    throw new ConfigError(SESSION_EXPIRED);
+    // 400 invalid_grant and 401 mean the refresh token is dead. Anything else
+    // (429, 5xx) is the server's problem and a retry can succeed.
+    if (res.status === 400 || res.status === 401) throw new ConfigError(SESSION_EXPIRED);
+    throw new ConfigError(`Could not refresh your Rendobar login: the server answered HTTP ${res.status}. Retry in a moment.`);
   }
   const token = tokenResponseSchema.safeParse(await res.json());
   if (!token.success) throw new ConfigError(SESSION_EXPIRED);

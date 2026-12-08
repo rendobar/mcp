@@ -224,4 +224,37 @@ describe("ensureFreshOAuth", () => {
     expect(ctx.config.oauth?.accessToken).toBe("at_new");
     expect(await fs.readdir(tmp)).toEqual(["credentials.json"]);
   });
+
+  it("bounds the refresh request with a timeout", async () => {
+    const ctx = await contextWith({ accessToken: "at_old", refreshToken: "rt_old", expiresAt: Date.now() - 1 });
+    const fetchMock = stubTokenEndpoint(Response.json({ access_token: "at_new", expires_in: 3600 }));
+    await ensureFreshOAuth(ctx);
+    expect(fetchMock.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("reports an unreachable server as a connection problem, not an expired login", async () => {
+    const ctx = await contextWith({ accessToken: "at_old", refreshToken: "rt_old", expiresAt: Date.now() - 1 });
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    }));
+    const err = await ensureFreshOAuth(ctx).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ConfigError);
+    expect(String(err)).toMatch(/could not reach/i);
+    expect(String(err)).not.toMatch(/expired/);
+  });
+
+  it.each([429, 500, 503])("reports HTTP %i as a temporary failure, not an expired login", async (status) => {
+    const ctx = await contextWith({ accessToken: "at_old", refreshToken: "rt_old", expiresAt: Date.now() - 1 });
+    stubTokenEndpoint(new Response("busy", { status }));
+    const err = await ensureFreshOAuth(ctx).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ConfigError);
+    expect(String(err)).toContain(String(status));
+    expect(String(err)).not.toMatch(/expired/);
+  });
+
+  it.each([400, 401])("reports HTTP %i as an expired login", async (status) => {
+    const ctx = await contextWith({ accessToken: "at_old", refreshToken: "rt_old", expiresAt: Date.now() - 1 });
+    stubTokenEndpoint(Response.json({ error: "invalid_grant" }, { status }));
+    await expect(ensureFreshOAuth(ctx)).rejects.toThrow(/expired.*rb login/);
+  });
 });
