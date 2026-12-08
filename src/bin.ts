@@ -4,6 +4,7 @@ import path from "node:path";
 import { createLogger } from "./logger.js";
 import { parseConfig, ConfigError, type ResolvedConfig } from "./config.js";
 import { startProxy } from "./proxy.js";
+import { checkApiKey, createSdk } from "./sdk.js";
 
 /** How long pending requests may finish after the client closes stdin. */
 const STDIN_END_DRAIN_MS = 60_000;
@@ -103,8 +104,10 @@ async function main(): Promise<void> {
     // Attributes this traffic to the local package in Rendobar's usage data.
     "X-Rendobar-Client": `mcp/${VERSION}`,
   };
+  const sdk =
+    config.apiKey === null ? null : createSdk({ apiKey: config.apiKey, apiBase: config.apiBase, client: `mcp/${VERSION}` });
   // Listeners go on before the proxy starts reading stdin, so an early EOF is not missed.
-  const started = startProxy({ local: new StdioServerTransport(), url: config.mcpUrl, headers, logger });
+  const started = startProxy({ local: new StdioServerTransport(), url: config.mcpUrl, headers, sdk, logger });
 
   let shuttingDown = false;
   const shutdown = async (reason: string): Promise<void> => {
@@ -126,6 +129,7 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => { void shutdown("SIGTERM"); });
   process.stdin.once("end", () => { void shutdown("stdin_end"); });
   await started;
+  if (sdk !== null) void checkApiKey(sdk, logger);
 
   logger.info({ msg: "ready", version: VERSION, url: config.mcpUrl.origin + config.mcpUrl.pathname });
 }

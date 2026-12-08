@@ -52,7 +52,8 @@ pnpm inspector   # interactive MCP testing
 src/
 ├── bin.ts          # entry: parse args, build the HTTP transport, start the proxy
 ├── proxy.ts        # stdio <-> Streamable HTTP pipe; adds upload_file to tools/list, runs it locally
-├── upload.ts       # upload_file: read the file, upload_media → PUT (or multipart) → complete_upload
+├── upload.ts       # upload_file: roots + path checks, then the SDK's uploads.create on a file-backed Blob
+├── sdk.ts          # the one @rendobar/sdk client (https-only, no-redirect storage fetch) + startup key check
 ├── config.ts       # parseConfig: --flag → env → creds.json; remote URL and ?toolsets=
 ├── logger.ts       # JSON to stderr
 ├── paths.ts        # resolveSafe (realpath + roots check)

@@ -1,9 +1,7 @@
 import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
-  CallToolResultSchema,
   ErrorCode,
   JSONRPCRequestSchema,
   ListRootsResultSchema,
@@ -16,7 +14,9 @@ import {
   type RequestId,
 } from "@modelcontextprotocol/sdk/types.js";
 import type { Logger } from "./logger.js";
-import { CallError, UPLOAD_TOOL, uploadFile, type RemoteCall } from "./upload.js";
+import type { RendobarClient } from "@rendobar/sdk";
+import { CallError } from "./sdk.js";
+import { UPLOAD_TOOL, uploadFile } from "./upload.js";
 
 export interface ProxyOptions {
   /** The MCP client on this machine (stdio). */
@@ -25,6 +25,8 @@ export interface ProxyOptions {
   url: URL;
   /** Sent with every request to the hosted server (the API key, client attribution). */
   headers: Record<string, string>;
+  /** Runs upload_file. null when the server started without an API key. */
+  sdk: RendobarClient | null;
   logger: Logger;
 }
 
@@ -34,8 +36,6 @@ export interface Proxy {
   /** Ends the hosted session (bounded) and closes both sides. */
   close(): Promise<void>;
 }
-
-const Retryable = z.object({ retryable: z.boolean() });
 
 /** How long a forwarded request may take. Calls that ask the server to wait get longer. */
 const REQUEST_TIMEOUT_MS = 120_000;
@@ -56,7 +56,7 @@ interface Failure {
  * with two exceptions: tools/list gains upload_file, and a call to upload_file
  * runs here, because only this process can read the user's disk.
  */
-export async function startProxy({ local, url, headers, logger }: ProxyOptions): Promise<Proxy> {
+export async function startProxy({ local, url, headers, sdk, logger }: ProxyOptions): Promise<Proxy> {
   // Requests sent to the hosted server and not yet answered, for drain().
   const waiting = new Set<RequestId>();
   // Each request in flight to the hosted server, by JSON-RPC id, so a cancel can abort its HTTP call.
@@ -67,8 +67,6 @@ export async function startProxy({ local, url, headers, logger }: ProxyOptions):
   const cancelled = new Set<RequestId>();
   // Requests whose answers the proxy reads on the way back.
   const watched = new Map<RequestId, string>();
-  // The proxy's own calls to the hosted server (the upload flow): answered here, never sent to stdio.
-  const own = new Map<RequestId, Settle>();
   // The proxy's own requests to the local client (roots/list).
   const asked = new Map<RequestId, Settle>();
   // upload_file calls running here, so a notifications/cancelled can stop them.
@@ -112,20 +110,13 @@ export async function startProxy({ local, url, headers, logger }: ProxyOptions):
   /**
    * Ends a request the hosted server will not answer: a failed or aborted HTTP call, or a timeout.
    * Runs once, whichever path sees it first. A cancelled request gets no answer (MCP cancellation
-   * rules); any other gets a JSON-RPC error, sent to the client or to the proxy's own caller.
+   * rules); any other gets a JSON-RPC error.
    */
   const fail = (id: RequestId, err: unknown): void => {
     if (!waiting.has(id)) return;
     const { message, ...data } = describeFailure(err, finish(id));
     if (cancelled.delete(id)) return;
-    const answer: JSONRPCMessage = { jsonrpc: "2.0", id, error: { code: ErrorCode.InternalError, message, data } };
-    const settle = own.get(id);
-    if (settle) {
-      own.delete(id);
-      settle(answer);
-      return;
-    }
-    toLocal(answer);
+    toLocal({ jsonrpc: "2.0", id, error: { code: ErrorCode.InternalError, message, data } });
   };
 
   const forward = (msg: JSONRPCMessage): void => {
@@ -135,38 +126,6 @@ export async function startProxy({ local, url, headers, logger }: ProxyOptions):
       else logger.warn({ msg: "forward_failed", method: "method" in msg ? msg.method : null, err: String(err) });
     });
   };
-
-  const callRemote: RemoteCall = (name, args, signal) =>
-    new Promise((resolve, reject) => {
-      if (signal.aborted) {
-        reject(new CallError("Upload cancelled.", false));
-        return;
-      }
-      const id = `rendobar-mcp-${++ownIds}`;
-      waiting.add(id);
-      own.set(id, (msg) => {
-        if (isJSONRPCErrorResponse(msg)) {
-          reject(new CallError(msg.error.message, Retryable.safeParse(msg.error.data).data?.retryable ?? false));
-          return;
-        }
-        if (!isJSONRPCResultResponse(msg)) return;
-        const parsed = CallToolResultSchema.safeParse(msg.result);
-        if (parsed.success) resolve(parsed.data);
-        else reject(new CallError(`The hosted server's ${name} answer is not a tool result.`, false));
-      });
-      signal.addEventListener(
-        "abort",
-        () => {
-          if (!own.delete(id)) return;
-          cancelled.add(id);
-          inflight.get(id)?.abort();
-          remote.send({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } }).catch(() => undefined);
-          reject(new CallError("Upload cancelled.", false));
-        },
-        { once: true },
-      );
-      remote.send({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }).catch((err: unknown) => fail(id, err));
-    });
 
   /** The client's roots as paths, or undefined when it has none to enforce. */
   const listRoots = async (signal: AbortSignal): Promise<string[] | undefined> => {
@@ -195,7 +154,7 @@ export async function startProxy({ local, url, headers, logger }: ProxyOptions):
   const runUpload = (id: RequestId, args: unknown): void => {
     const abort = new AbortController();
     uploads.set(id, abort);
-    void uploadFile(args, { call: callRemote, roots: listRoots }, abort.signal).then((result) => {
+    void uploadFile(args, { sdk, roots: listRoots }, abort.signal).then((result) => {
       uploads.delete(id);
       if (!abort.signal.aborted) toLocal({ jsonrpc: "2.0", id, result });
     });
@@ -248,12 +207,6 @@ export async function startProxy({ local, url, headers, logger }: ProxyOptions):
         const method = watched.get(id);
         finish(id);
         if (cancelled.delete(id)) return;
-        const settle = own.get(id);
-        if (settle) {
-          own.delete(id);
-          settle(msg);
-          return;
-        }
         if (method !== undefined && isJSONRPCResultResponse(msg)) {
           const result = msg.result;
           if (method === "initialize" && typeof result.protocolVersion === "string") {
@@ -321,17 +274,15 @@ function timeoutFor(request: JSONRPCRequest): number {
 }
 
 /**
- * List upload_file only where it works: it runs the hosted upload_media and
- * complete_upload, which a connection without the media toolset does not have.
- * shortcut: checks each tools/list page on its own. The hosted server does not
- * paginate tools/list today; if it starts to, upload_media and the page that
- * should carry upload_file could differ, so track names across pages then.
+ * Adds upload_file to the hosted list. It uploads through the SDK's REST calls,
+ * so it works whichever toolsets the connection selected.
+ * shortcut: adds it to the last page only (no nextCursor). The hosted server does
+ * not paginate tools/list today; if it starts to, this still lists it once.
  */
 function addUploadTool(result: Record<string, unknown>): void {
   const tools = result.tools;
-  if (!Array.isArray(tools)) return;
-  const names = new Set(tools.map((t: unknown) => (typeof t === "object" && t !== null && "name" in t ? t.name : null)));
-  if (names.has("upload_media") && names.has("complete_upload") && !names.has(UPLOAD_TOOL.name)) {
+  if (!Array.isArray(tools) || result.nextCursor !== undefined) return;
+  if (!tools.some((t: unknown) => typeof t === "object" && t !== null && "name" in t && t.name === UPLOAD_TOOL.name)) {
     tools.push(UPLOAD_TOOL);
   }
 }

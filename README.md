@@ -287,7 +287,7 @@ env:
 
 `--toolsets` is passed to the hosted server as `?toolsets=`. Use a comma list such as `media,jobs,storage`, or `all`.
 
-Runs on **macOS, Linux and Windows**. Every release is tested on all three in CI. There are no native dependencies, so architecture does not matter: x64 and arm64 both work. Needs Node 20.10 or later, and the server checks at startup and exits with a clear message on older versions.
+Runs on **macOS, Linux and Windows**. Every release is tested on all three in CI. There are no native dependencies, so architecture does not matter: x64 and arm64 both work. Needs Node 20.10 or later, and the server checks at startup and exits with a clear message on older versions. Runtime dependencies: `@modelcontextprotocol/sdk` (the stdio and Streamable HTTP transports), `@rendobar/sdk` (uploads and the startup key check) and `zod`.
 
 ## Tools
 
@@ -297,9 +297,9 @@ This package adds one tool:
 
 | Tool | Purpose |
 |---|---|
-| `upload_file` | Upload a file from your disk. Returns a URL to use in `submit_job`. Runs the hosted `upload_media` and `complete_upload` for you, including multipart uploads of large files. |
+| `upload_file` | Upload a file from your disk. Returns a URL to use in `submit_job`. Handles multipart uploads of large files for you. |
 
-`upload_file` is listed only when the hosted list has `upload_media`, which is in the `media` toolset.
+`upload_file` uploads with [`@rendobar/sdk`](https://www.npmjs.com/package/@rendobar/sdk), the same client the REST API docs use: a presigned PUT for small files, parallel multipart for large ones, read from disk a part at a time. It works whichever toolsets you select.
 
 ## Job types
 
@@ -341,7 +341,7 @@ Three sources, first match wins:
 
 Installed as a `.mcpb` extension, the key goes in the extension's own settings field and none of the three above apply.
 
-The key is sent to the hosted server as `Authorization: Bearer rb_...`, the same as any API call. The hosted server needs it for every request, tool listing included, so without a key the client's first request fails with a message that names `RENDOBAR_API_KEY`.
+The key is sent to the hosted server as `Authorization: Bearer rb_...`, the same as any API call, and to `api.rendobar.com` for `upload_file`. It is never sent to the storage URL a file is uploaded to. The hosted server needs it for every request, tool listing included, so without a key the client's first request fails with a message that names `RENDOBAR_API_KEY`. At startup the server checks the key once and logs `invalid_api_key` to stderr if Rendobar refuses it.
 
 If you do not need Rendobar to read files off your machine, the hosted server at `https://api.rendobar.com/mcp` signs you in through the browser and there is no key to manage. The local server exists for disk access, and the key is the price of it.
 

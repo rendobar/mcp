@@ -9,11 +9,20 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ListRootsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { startProxy } from "../../src/proxy.js";
 import { createLogger } from "../../src/logger.js";
+import { createSdk } from "../../src/sdk.js";
 
-const MCP_URL = "https://api.rendobar.test/mcp?toolsets=media,jobs";
+const API = "https://api.rendobar.test";
+const MCP_URL = `${API}/mcp?toolsets=media,jobs`;
 const STORAGE = "https://storage.rendobar.test";
 
-type Seen = { method: string; url: string; headers: Headers; body: string | Uint8Array | null; signal: AbortSignal | null };
+type Seen = {
+  method: string;
+  url: string;
+  headers: Headers;
+  body: string | null;
+  signal: AbortSignal | null;
+  redirect: RequestInit["redirect"];
+};
 
 const Rpc = z.object({
   id: z.union([z.string(), z.number()]).optional(),
@@ -21,7 +30,7 @@ const Rpc = z.object({
   params: z.object({ name: z.string().optional(), arguments: z.record(z.string(), z.unknown()).optional() }).loose().optional(),
 });
 type Rpc = z.infer<typeof Rpc>;
-const DeclaredFiles = z.array(z.object({ size: z.number() }));
+const AssetInit = z.object({ filename: z.string(), size: z.number() });
 
 const tool = (name: string) => ({ name, inputSchema: { type: "object" } });
 const ok = (data: Record<string, unknown>) => ({ content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data });
@@ -29,8 +38,14 @@ const errorResult = (code: string) => ({
   isError: true,
   content: [{ type: "text", text: JSON.stringify({ error: { code, message: "No.", retryable: false } }) }],
 });
-const bodyText = (body: string | Uint8Array | null | undefined): string =>
-  body instanceof Uint8Array ? Buffer.from(body).toString() : String(body);
+
+/** A request body as text: JSON strings from the SDK and the transport, Blob parts from an upload. */
+async function bodyText(body: RequestInit["body"]): Promise<string | null> {
+  if (typeof body === "string") return body;
+  if (body instanceof Blob) return body.text();
+  if (body instanceof Uint8Array) return Buffer.from(body).toString();
+  return null;
+}
 
 /** Never answers: only an abort ends it. */
 function hang(signal: AbortSignal | null | undefined, onAbort: () => void): Promise<Response> {
@@ -54,13 +69,34 @@ function sseHang(signal: AbortSignal | null | undefined, onStart: () => void): R
   return new Response(body, { headers: { "content-type": "text/event-stream" } });
 }
 
-/** A fake hosted server and storage, behind a stubbed global fetch. */
+/** The REST upload flow the SDK runs: POST /assets, PUT (or parts), POST /assets/:id/complete. */
+function assetsApi(url: string, method: string, body: string | null, opts: { partSize?: number; putUrl?: string }, status?: number): Response {
+  if (status !== undefined) {
+    return Response.json({ error: { code: "RATE_LIMITED", message: "Too many requests." } }, { status, headers: { "retry-after": "1" } });
+  }
+  if (method === "POST" && url === `${API}/assets`) {
+    const { filename, size } = AssetInit.parse(JSON.parse(body ?? ""));
+    if (size > 1000) return Response.json({ error: { code: "FILE_TOO_LARGE", message: "Too big." } }, { status: 413 });
+    const data = { id: "asset_1", filename, status: "pending" };
+    if (opts.partSize === undefined) {
+      return Response.json({ status: "presigned", data, upload: { method: "PUT", url: opts.putUrl ?? `${STORAGE}/one`, expiresAt: 1 } });
+    }
+    const parts = Array.from({ length: Math.ceil(size / opts.partSize) }, (_, i) => ({ partNumber: i + 1, url: `${STORAGE}/part/${i + 1}` }));
+    return Response.json({ status: "multipart", data, upload: { uploadId: "u1", partSize: opts.partSize, parts, expiresAt: 1 } });
+  }
+  if (method === "POST" && url === `${API}/assets/asset_1/complete`) {
+    return Response.json({ data: { id: "asset_1", status: "ready", url: `${API}/assets/asset_1/content` } });
+  }
+  return Response.json({ error: { code: "NOT_FOUND", message: `No route ${method} ${url}` } }, { status: 404 });
+}
+
+/** A fake hosted server, REST API and storage, behind a stubbed global fetch. */
 function fakeRemote(opts: { tools?: string[]; partSize?: number; putUrl?: string } = {}) {
   const state: {
-    /** Answer every later POST with this HTTP status. */
+    /** Answer every later MCP POST with this HTTP status. */
     status?: number;
-    /** Answer only upload_media with this HTTP status. */
-    uploadStatus?: number;
+    /** Answer every later REST /assets call with this HTTP status. */
+    assetsStatus?: number;
     /** Throw this from fetch for every later POST, as Node does for network failures. */
     networkError?: Error;
     holdPuts?: boolean;
@@ -75,28 +111,11 @@ function fakeRemote(opts: { tools?: string[]; partSize?: number; putUrl?: string
       case "initialize":
         return { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "rendobar", version: "1" } };
       case "tools/list":
-        return { tools: (opts.tools ?? ["get_account", "upload_media", "complete_upload"]).map(tool) };
+        return { tools: (opts.tools ?? ["get_account", "submit_job"]).map(tool) };
       case "tools/call": {
         const name = rpc.params?.name;
-        const args = rpc.params?.arguments ?? {};
         if (name === "get_account") return ok({ plan: "pro" });
         if (name === "fails") return errorResult("INSUFFICIENT_CREDITS");
-        if (name === "upload_media") {
-          const size = DeclaredFiles.parse(args.files)[0]?.size ?? 0;
-          if (size > 1000) return errorResult("FILE_TOO_LARGE");
-          const partSize = opts.partSize;
-          const upload =
-            partSize === undefined
-              ? { method: "PUT", url: opts.putUrl ?? `${STORAGE}/one`, expiresAt: 1 }
-              : {
-                  uploadId: "u1",
-                  partSize,
-                  expiresAt: 1,
-                  parts: Array.from({ length: Math.ceil(size / partSize) }, (_, i) => ({ partNumber: i + 1, url: `${STORAGE}/part/${i + 1}` })),
-                };
-          return ok({ session: { id: "upls_1" }, pageUrl: "x", files: [{ assetId: "ast_1", filename: "a.bin", upload }], howTo: {} });
-        }
-        if (name === "complete_upload") return ok({ asset: { id: args.assetId, status: "ready", url: "https://api.rendobar.test/assets/ast_1/content" } });
         throw new Error(`unexpected tool ${String(name)}`);
       }
       default:
@@ -105,40 +124,41 @@ function fakeRemote(opts: { tools?: string[]; partSize?: number; putUrl?: string
   };
 
   vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
-    const url = String(input);
+    const url = input instanceof Request ? input.url : String(input);
     const method = init.method ?? "GET";
-    const body = init.body instanceof Uint8Array || typeof init.body === "string" ? init.body : null;
-    seen.push({ method, url, headers: new Headers(init.headers), body, signal: init.signal ?? null });
-    if (url.startsWith(STORAGE)) {
+    const body = await bodyText(init.body);
+    seen.push({ method, url, headers: new Headers(init.headers), body, signal: init.signal ?? null, redirect: init.redirect });
+    if (url.startsWith(STORAGE) || url.startsWith("http://storage")) {
       if (state.holdPuts) return hang(init.signal, () => (state.putAborted = true));
       return new Response(null, { status: 200, headers: { etag: `"etag-${url.split("/").pop() ?? ""}"` } });
     }
+    if (url.startsWith(`${API}/assets`)) return assetsApi(url, method, body, opts, state.assetsStatus);
     if (method === "DELETE") return new Response(null, { status: 200 });
     if (method !== "POST") return new Response(null, { status: 405 });
     if (state.networkError) throw state.networkError;
     if (state.status !== undefined) {
       return new Response('{"error":{"code":"SOME_CODE","message":"Refused."}}', { status: state.status, headers: { "retry-after": "7" } });
     }
-    const rpc = Rpc.parse(JSON.parse(bodyText(body)));
+    const rpc = Rpc.parse(JSON.parse(body ?? ""));
     calls.push(rpc);
     if (rpc.method === "tools/call" && rpc.params?.name === "slow") return hang(init.signal, () => (state.callAborted = true));
     if (rpc.method === "tools/call" && rpc.params?.name === "slow_sse") return sseHang(init.signal, () => (state.sseStarted = true));
-    if (rpc.method === "tools/call" && rpc.params?.name === "upload_media" && state.uploadStatus !== undefined) {
-      return new Response("Too many requests.", { status: state.uploadStatus, headers: { "retry-after": "3" } });
-    }
     if (rpc.id === undefined) return new Response(null, { status: 202 });
     return Response.json({ jsonrpc: "2.0", id: rpc.id, result: answer(rpc) }, { headers: { "mcp-session-id": "sess_1" } });
   });
-  return { seen, calls, state };
+  /** The REST and storage requests, in order: what the SDK sent for an upload. */
+  const uploadRequests = () => seen.filter((s) => s.url.startsWith(`${API}/assets`) || s.method === "PUT");
+  return { seen, calls, state, uploadRequests };
 }
 
 /** `roots` are root URIs the client lists, when it declares the roots capability. */
-async function connect(roots?: string[]) {
+async function connect(roots?: string[], opts: { keyless?: boolean } = {}) {
   const [clientT, local] = InMemoryTransport.createLinkedPair();
   await startProxy({
     local,
     url: new URL(MCP_URL),
     headers: { Authorization: "Bearer rb_test", "X-Rendobar-Client": "mcp/0.0.0-dev" },
+    sdk: opts.keyless ? null : createSdk({ apiKey: "rb_test", apiBase: API, client: "mcp/0.0.0-dev" }),
     logger: createLogger({ level: "error" }),
   });
   const client = new Client({ name: "test", version: "1" }, roots ? { capabilities: { roots: {} } } : {});
@@ -181,14 +201,14 @@ describe("tools/list", () => {
     fakeRemote();
     const client = await connect();
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(["get_account", "upload_media", "complete_upload", "upload_file"]);
+    expect(tools.map((t) => t.name)).toEqual(["get_account", "submit_job", "upload_file"]);
   });
 
-  it("leaves upload_file out when the remote has no upload flow", async () => {
-    fakeRemote({ tools: ["get_account"] });
+  it("lists upload_file once, even if the remote already has a tool by that name", async () => {
+    fakeRemote({ tools: ["get_account", "upload_file"] });
     const client = await connect();
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(["get_account"]);
+    expect(tools.map((t) => t.name)).toEqual(["get_account", "upload_file"]);
   });
 });
 
@@ -248,7 +268,7 @@ describe("tools/call", () => {
     const client = await connect();
     const abort = new AbortController();
     const call = client.callTool({ name: "slow", arguments: {} }, undefined, { signal: abort.signal });
-    await vi.waitFor(() => expect(seen.some((s) => s.body !== null && bodyText(s.body).includes('"slow"'))).toBe(true));
+    await vi.waitFor(() => expect(seen.some((s) => s.body?.includes('"slow"'))).toBe(true));
     abort.abort();
 
     await expect(call).rejects.toThrow();
@@ -289,8 +309,8 @@ describe("tools/call", () => {
 });
 
 describe("upload_file", () => {
-  it("PUTs the file to the presigned URL, without the API key, then completes the upload", async () => {
-    const { seen, calls } = fakeRemote();
+  it("uploads through the SDK: init, a PUT without the key or redirects, then complete", async () => {
+    const { uploadRequests } = fakeRemote();
     const file = path.join(tmp, "clip.bin");
     await fs.writeFile(file, "hello world");
     const client = await connect();
@@ -298,20 +318,19 @@ describe("upload_file", () => {
     const result = await client.callTool({ name: "upload_file", arguments: { path: file } });
 
     expect(result.isError).toBeUndefined();
-    expect(result.structuredContent).toEqual({ downloadUrl: "https://api.rendobar.test/assets/ast_1/content", sizeBytes: 11 });
-    const toolCalls = calls.filter((c) => c.method === "tools/call").map((c) => c.params);
-    expect(toolCalls).toEqual([
-      { name: "upload_media", arguments: { files: [{ filename: "clip.bin", size: 11 }] } },
-      { name: "complete_upload", arguments: { assetId: "ast_1" } },
-    ]);
-    const put = seen.find((s) => s.method === "PUT");
-    expect(put?.url).toBe(`${STORAGE}/one`);
+    expect(result.structuredContent).toEqual({ downloadUrl: `${API}/assets/asset_1/content`, sizeBytes: 11 });
+    const [init, put, complete] = uploadRequests();
+    expect(init).toMatchObject({ method: "POST", url: `${API}/assets` });
+    expect(JSON.parse(init?.body ?? "")).toMatchObject({ filename: "clip.bin", size: 11 });
+    expect(init?.headers.get("authorization")).toBe("Bearer rb_test");
+    expect(init?.headers.get("x-rendobar-client")).toMatch(/^mcp\/0\.0\.0-dev/);
+    expect(put).toMatchObject({ method: "PUT", url: `${STORAGE}/one`, body: "hello world", redirect: "error" });
     expect(put?.headers.get("authorization")).toBeNull();
-    expect(bodyText(put?.body)).toBe("hello world");
+    expect(complete).toMatchObject({ method: "POST", url: `${API}/assets/asset_1/complete` });
   });
 
   it("sends a multipart upload part by part and completes it with each part's ETag", async () => {
-    const { seen, calls } = fakeRemote({ partSize: 4 });
+    const { uploadRequests } = fakeRemote({ partSize: 4 });
     const file = path.join(tmp, "big.bin");
     await fs.writeFile(file, "0123456789");
     const client = await connect();
@@ -319,29 +338,26 @@ describe("upload_file", () => {
     const result = await client.callTool({ name: "upload_file", arguments: { path: file, filename: "big.mp4" } });
 
     expect(result.isError).toBeUndefined();
-    const puts = seen.filter((s) => s.method === "PUT");
-    expect(puts.map((p) => bodyText(p.body))).toEqual(["0123", "4567", "89"]);
-    expect(calls.filter((c) => c.method === "tools/call").at(-1)?.params).toEqual({
-      name: "complete_upload",
-      arguments: {
-        assetId: "ast_1",
-        parts: [
-          { partNumber: 1, etag: '"etag-1"' },
-          { partNumber: 2, etag: '"etag-2"' },
-          { partNumber: 3, etag: '"etag-3"' },
-        ],
-      },
+    const puts = uploadRequests().filter((r) => r.method === "PUT");
+    expect(puts.map((p) => p.body).sort()).toEqual(["0123", "4567", "89"]);
+    expect(puts.every((p) => p.redirect === "error")).toBe(true);
+    const complete = uploadRequests().at(-1);
+    expect(JSON.parse(complete?.body ?? "")).toEqual({
+      parts: [
+        { partNumber: 1, etag: '"etag-1"' },
+        { partNumber: 2, etag: '"etag-2"' },
+        { partNumber: 3, etag: '"etag-3"' },
+      ],
     });
   });
 
-  it("returns the remote's refusal as the tool result", async () => {
+  it("returns the API's refusal as the tool result, with its code", async () => {
     fakeRemote();
     const file = path.join(tmp, "huge.bin");
     await fs.writeFile(file, Buffer.alloc(2000));
     const client = await connect();
     const result = await client.callTool({ name: "upload_file", arguments: { path: file } });
-    expect(result.isError).toBe(true);
-    expect(toolError(result).code).toBe("FILE_TOO_LARGE");
+    expect(toolError(result)).toMatchObject({ code: "FILE_TOO_LARGE", retryable: false });
   });
 
   it("refuses to send the file to a storage URL that is not https", async () => {
@@ -354,28 +370,32 @@ describe("upload_file", () => {
     expect(seen.some((s) => s.method === "PUT")).toBe(false);
   });
 
-  it("reports a 429 in the upload flow as retryable", async () => {
+  it("reports a 429 as retryable, with the Retry-After seconds", async () => {
     const { state } = fakeRemote();
     const file = path.join(tmp, "limited.bin");
     await fs.writeFile(file, "x");
     const client = await connect();
-    state.uploadStatus = 429;
+    state.assetsStatus = 429;
     const result = await client.callTool({ name: "upload_file", arguments: { path: file } });
-    expect(result.isError).toBe(true);
-    expect(toolError(result)).toMatchObject({ code: "UPLOAD_FAILED", retryable: true });
-    expect(toolError(result).message).toMatch(/Retry after 3 seconds/);
-  });
+    expect(toolError(result)).toMatchObject({ code: "RATE_LIMITED", retryable: true });
+    expect(toolError(result).message).toMatch(/Retry after 1 seconds/);
+  }, 10_000);
 
-  it("reports a missing file as a tool error without calling the remote", async () => {
-    const { calls } = fakeRemote();
+  it("reports a missing key, a missing file and a refused root without calling the API", async () => {
+    const { uploadRequests } = fakeRemote();
+    const keyless = await connect(undefined, { keyless: true });
+    await fs.writeFile(path.join(tmp, "any.bin"), "x");
+    const noKey = await keyless.callTool({ name: "upload_file", arguments: { path: path.join(tmp, "any.bin") } });
+    expect(toolError(noKey)).toMatchObject({ code: "UNAUTHORIZED" });
+
     const client = await connect();
-    const result = await client.callTool({ name: "upload_file", arguments: { path: path.join(tmp, "nope.bin") } });
-    expect(result.isError).toBe(true);
-    expect(calls.some((c) => c.method === "tools/call")).toBe(false);
+    const missing = await client.callTool({ name: "upload_file", arguments: { path: path.join(tmp, "nope.bin") } });
+    expect(missing.isError).toBe(true);
+    expect(uploadRequests()).toEqual([]);
   });
 
   it("enforces the client's roots when it declares them", async () => {
-    const { calls } = fakeRemote();
+    const { uploadRequests } = fakeRemote();
     const inside = path.join(tmp, "allowed");
     await fs.mkdir(inside, { recursive: true });
     await fs.writeFile(path.join(inside, "ok.bin"), "ok");
@@ -383,9 +403,8 @@ describe("upload_file", () => {
     const client = await connect([pathToFileURL(inside).href]);
 
     const refused = await client.callTool({ name: "upload_file", arguments: { path: path.join(tmp, "outside.bin") } });
-    expect(refused.isError).toBe(true);
     expect(toolError(refused).message).toMatch(/outside the allowed MCP roots/);
-    expect(calls.some((c) => c.method === "tools/call")).toBe(false);
+    expect(uploadRequests()).toEqual([]);
 
     const allowed = await client.callTool({ name: "upload_file", arguments: { path: path.join(inside, "ok.bin") } });
     expect(allowed.isError).toBeUndefined();
@@ -393,13 +412,13 @@ describe("upload_file", () => {
 
   it("allows no path when the client declares roots but lists no file: root", async () => {
     for (const roots of [[], ["https://example.test/repo"]]) {
-      const { calls } = fakeRemote();
+      const { uploadRequests } = fakeRemote();
       await fs.writeFile(path.join(tmp, "any.bin"), "x");
       const client = await connect(roots);
       const result = await client.callTool({ name: "upload_file", arguments: { path: path.join(tmp, "any.bin") } });
       // An empty list fails the roots check; a non-file: root fails the SDK's own root schema.
       expect(toolError(result).message).toMatch(/outside the allowed MCP roots|could not list its roots/);
-      expect(calls.some((c) => c.method === "tools/call")).toBe(false);
+      expect(uploadRequests()).toEqual([]);
       vi.unstubAllGlobals();
     }
   });
