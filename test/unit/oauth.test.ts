@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { promises as fs } from "node:fs";
+import * as nodeFs from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { ConfigError, type OAuthSession } from "../../src/config.js";
@@ -20,6 +21,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   await fs.rm(tmp, { recursive: true, force: true });
 });
 
@@ -132,5 +134,37 @@ describe("ensureFreshOAuth", () => {
     const fetchMock = stubTokenEndpoint(new Response("{}"));
     await ensureFreshOAuth(ctx);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the refreshed tokens in memory when saving them fails, and warns", async () => {
+    const ctx = await contextWith({ accessToken: "at_old", refreshToken: "rt_old", expiresAt: Date.now() - 1 });
+    stubTokenEndpoint(Response.json({ access_token: "at_new", refresh_token: "rt_new", expires_in: 3600 }));
+    vi.spyOn(nodeFs.promises, "rename").mockRejectedValueOnce(
+      Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }),
+    );
+    await ensureFreshOAuth(ctx);
+    expect(ctx.config.oauth?.accessToken).toBe("at_new");
+    expect(ctx.config.oauth?.refreshToken).toBe("rt_new");
+    expect(ctx.logger.warn).toHaveBeenCalledWith(expect.objectContaining({ msg: "oauth_save_failed" }));
+    // No temp file left next to the credentials.
+    expect(await fs.readdir(tmp)).toEqual(["credentials.json"]);
+  });
+
+  it("saves through a private temp file and leaves no temp file behind", async () => {
+    const ctx = await contextWith({ accessToken: "at_old", refreshToken: "rt_old", expiresAt: Date.now() - 1 });
+    // The CLI's own temp name must never be touched.
+    await fs.writeFile(`${credsPath}.tmp`, "cli in progress");
+    stubTokenEndpoint(Response.json({ access_token: "at_new", expires_in: 3600 }));
+    await ensureFreshOAuth(ctx);
+    expect(await fs.readFile(`${credsPath}.tmp`, "utf8")).toBe("cli in progress");
+    expect((await fs.readdir(tmp)).sort()).toEqual(["credentials.json", "credentials.json.tmp"]);
+  });
+
+  it.skipIf(process.platform === "win32")("saves the credentials file with mode 0600", async () => {
+    const ctx = await contextWith({ accessToken: "at_old", refreshToken: "rt_old", expiresAt: Date.now() - 1 });
+    await fs.chmod(credsPath, 0o644);
+    stubTokenEndpoint(Response.json({ access_token: "at_new", expires_in: 3600 }));
+    await ensureFreshOAuth(ctx);
+    expect((await fs.stat(credsPath)).mode & 0o777).toBe(0o600);
   });
 });

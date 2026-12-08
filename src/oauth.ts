@@ -1,4 +1,5 @@
 import { promises as fs } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { ConfigError, oauthFromCreds, readCredsFile, type OAuthSession } from "./config.js";
 import { createSdk, type RendobarContext } from "./context.js";
@@ -62,8 +63,14 @@ async function refresh(ctx: RendobarContext, session: OAuthSession): Promise<voi
     expiresAt: Date.now() + token.data.expires_in * 1000,
     credsPath: session.credsPath,
   };
-  await save(next);
+  // Use the new tokens first: the refresh token may have rotated, so losing
+  // them to a failed write would end the session.
   use(ctx, next);
+  try {
+    await save(next);
+  } catch (e) {
+    ctx.logger.warn({ msg: "oauth_save_failed", detail: "Refreshed login kept in memory only; rb may ask you to sign in again.", err: String(e) });
+  }
 }
 
 function use(ctx: RendobarContext, session: OAuthSession): void {
@@ -88,7 +95,15 @@ async function save(session: OAuthSession): Promise<void> {
     null,
     2,
   );
-  const tmp = `${session.credsPath}.tmp`;
-  await fs.writeFile(tmp, json, { mode: 0o600 });
-  await fs.rename(tmp, session.credsPath);
+  // Own temp name (the CLI uses `<file>.tmp`), created fresh, then 0600 even
+  // where the umask or an existing file would leave it wider.
+  const tmp = `${session.credsPath}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(tmp, json, { flag: "wx", mode: 0o600 });
+    await fs.chmod(tmp, 0o600);
+    await fs.rename(tmp, session.credsPath);
+  } catch (e) {
+    await fs.rm(tmp, { force: true });
+    throw e;
+  }
 }
