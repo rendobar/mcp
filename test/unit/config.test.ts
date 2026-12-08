@@ -155,4 +155,17 @@ describe("parseConfig", () => {
     const local = await parseConfig({ ...base, env: { RENDOBAR_MCP_URL: "http://127.0.0.1:8787/mcp" } });
     expect(local.mcpUrl.href).toBe("http://127.0.0.1:8787/mcp");
   });
+
+  it("points uploads at the remote MCP URL's host when only that URL is given", async () => {
+    const base = { argv: [], credsPath: "/no/such/file" };
+    const onlyMcp = await parseConfig({ ...base, env: { RENDOBAR_MCP_URL: "https://api-staging.rendobar.test/mcp" } });
+    expect(onlyMcp.apiBase).toBe("https://api-staging.rendobar.test");
+
+    const both = await parseConfig({
+      ...base,
+      argv: ["--api-base=https://api.other.test", "--mcp-url=https://api-staging.rendobar.test/mcp"],
+      env: {},
+    });
+    expect(both.apiBase).toBe("https://api.other.test");
+  });
 });

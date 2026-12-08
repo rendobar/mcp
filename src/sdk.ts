@@ -1,17 +1,7 @@
 import { createClient, isApiError, type RendobarClient } from "@rendobar/sdk";
 import { isSecureUrl } from "./config.js";
+import { CallError } from "./errors.js";
 import type { Logger } from "./logger.js";
-
-/** A failure the agent should see as-is, with whether trying again can help. */
-export class CallError extends Error {
-  constructor(
-    message: string,
-    readonly retryable: boolean,
-  ) {
-    super(message);
-    this.name = "CallError";
-  }
-}
 
 export interface SdkOptions {
   apiKey: string;
@@ -44,11 +34,13 @@ export function createSdk({ apiKey, apiBase, client }: SdkOptions): RendobarClie
  * than as a refusal on the first tool call. Never blocks startup and never
  * exits: a network blip at boot must not take the server down.
  */
-export async function checkApiKey(sdk: RendobarClient, logger: Logger): Promise<void> {
+export async function checkApiKey(sdk: RendobarClient, logger: Logger, signal: AbortSignal): Promise<void> {
   try {
-    await sdk.account.capabilities();
+    await sdk.account.capabilities({ signal });
     logger.debug({ msg: "api_key_ok" });
   } catch (e) {
+    // Shutdown cancelled the check: nothing was learned about the key.
+    if (signal.aborted) return;
     if (isApiError(e) && e.statusCode === 401) {
       logger.error({
         msg: "invalid_api_key",

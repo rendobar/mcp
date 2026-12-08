@@ -4,7 +4,7 @@ import { z } from "zod";
 import { isApiError, type RendobarClient } from "@rendobar/sdk";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { resolveSafe } from "./paths.js";
-import { CallError } from "./sdk.js";
+import { CallError, describeFailure } from "./errors.js";
 
 export interface UploadDeps {
   /** null when the server started without an API key. */
@@ -23,8 +23,8 @@ export const UPLOAD_TOOL = {
   title: "Upload Local File",
   description:
     "Upload a file from the user's machine to Rendobar and get back a URL to use as a submit_job input. " +
-    "Reads the file, uploads it and completes the upload in one call, so prefer it over upload_media for " +
-    "files on this machine. If the file is already at a public HTTPS URL, pass that URL to submit_job instead.",
+    "Reads the file, uploads it and completes the upload in one call. " +
+    "If the file is already at a public HTTPS URL, pass that URL to submit_job instead.",
   inputSchema: {
     type: "object",
     properties: {
@@ -58,13 +58,16 @@ export async function uploadFile(rawArgs: unknown, { sdk, roots }: UploadDeps, s
 
   try {
     const allowed = await roots(signal);
-    const resolved = await resolveSafe(args.data.path, { cwd: process.cwd(), ...(allowed ? { roots: allowed } : {}) });
+    const checks = { cwd: process.cwd(), ...(allowed ? { roots: allowed } : {}) };
+    const resolved = await resolveSafe(args.data.path, checks);
     const stat = await fs.stat(resolved);
     if (!stat.isFile()) return failure("VALIDATION_ERROR", `Not a regular file: ${path.basename(resolved)}`);
     // File-backed, so the SDK reads one part at a time instead of the whole file into memory,
     // and Node fails the read (NotReadableError) if the file is modified after this point.
     const blob = await openAsBlob(resolved);
     if (blob.size !== stat.size) return failure("UPLOAD_FAILED", FILE_CHANGED);
+    // The Blob reopens by path, so check the path still resolves to the same file, inside the roots.
+    if ((await resolveSafe(args.data.path, checks)) !== resolved) return failure("UPLOAD_FAILED", FILE_CHANGED);
 
     const asset = await sdk.uploads.create(blob, { filename: args.data.filename ?? path.basename(resolved), signal });
     const out = { downloadUrl: asset.url, sizeBytes: stat.size };
@@ -77,6 +80,11 @@ export async function uploadFile(rawArgs: unknown, { sdk, roots }: UploadDeps, s
     if (e instanceof CallError) return failure("UPLOAD_FAILED", e.message, e.retryable);
     if (e instanceof Error && e.name === "NotReadableError") return failure("UPLOAD_FAILED", FILE_CHANGED);
     if (e instanceof Error && e.name === "TimeoutError") return failure("UPLOAD_FAILED", "Upload to storage timed out.", true);
+    // Node's fetch fails with a TypeError; describeFailure keeps its cause and marks it retryable.
+    if (e instanceof TypeError) {
+      const { message, retryable } = describeFailure(e);
+      return failure("UPLOAD_FAILED", message, retryable);
+    }
     return failure("UPLOAD_FAILED", e instanceof Error ? e.message : String(e));
   }
 }

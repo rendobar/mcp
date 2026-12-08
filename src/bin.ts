@@ -109,11 +109,14 @@ async function main(): Promise<void> {
   // Listeners go on before the proxy starts reading stdin, so an early EOF is not missed.
   const started = startProxy({ local: new StdioServerTransport(), url: config.mcpUrl, headers, sdk, logger });
 
+  // Ends the startup key check when the server shuts down first.
+  const keyCheck = new AbortController();
   let shuttingDown = false;
   const shutdown = async (reason: string): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info({ msg: "shutdown", reason });
+    keyCheck.abort();
     const proxy = await started;
     // A client that writes its last request and closes stdin still gets the answer.
     if (reason === "stdin_end") await proxy.drain(STDIN_END_DRAIN_MS);
@@ -129,7 +132,7 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => { void shutdown("SIGTERM"); });
   process.stdin.once("end", () => { void shutdown("stdin_end"); });
   await started;
-  if (sdk !== null) void checkApiKey(sdk, logger);
+  if (sdk !== null) void checkApiKey(sdk, logger, keyCheck.signal);
 
   logger.info({ msg: "ready", version: VERSION, url: config.mcpUrl.origin + config.mcpUrl.pathname });
 }

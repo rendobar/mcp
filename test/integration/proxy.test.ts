@@ -100,6 +100,8 @@ function fakeRemote(opts: { tools?: string[]; partSize?: number; putUrl?: string
     /** Throw this from fetch for every later POST, as Node does for network failures. */
     networkError?: Error;
     holdPuts?: boolean;
+    /** Throw this from every storage PUT, as Node does when the host cannot be reached. */
+    putError?: Error;
     putAborted?: boolean;
     callAborted?: boolean;
     sseStarted?: boolean;
@@ -130,6 +132,7 @@ function fakeRemote(opts: { tools?: string[]; partSize?: number; putUrl?: string
     seen.push({ method, url, headers: new Headers(init.headers), body, signal: init.signal ?? null, redirect: init.redirect });
     if (url.startsWith(STORAGE) || url.startsWith("http://storage")) {
       if (state.holdPuts) return hang(init.signal, () => (state.putAborted = true));
+      if (state.putError) throw state.putError;
       return new Response(null, { status: 200, headers: { etag: `"etag-${url.split("/").pop() ?? ""}"` } });
     }
     if (url.startsWith(`${API}/assets`)) return assetsApi(url, method, body, opts, state.assetsStatus);
@@ -369,6 +372,17 @@ describe("upload_file", () => {
     expect(toolError(result).message).toMatch(/not https/);
     expect(seen.some((s) => s.method === "PUT")).toBe(false);
   });
+
+  it("reports a storage network failure as retryable, with its cause", async () => {
+    const { state } = fakeRemote();
+    const file = path.join(tmp, "unreachable.bin");
+    await fs.writeFile(file, "x");
+    const client = await connect();
+    state.putError = new TypeError("fetch failed", { cause: new Error("getaddrinfo ENOTFOUND storage.rendobar.test") });
+    const result = await client.callTool({ name: "upload_file", arguments: { path: file } });
+    expect(toolError(result)).toMatchObject({ code: "UPLOAD_FAILED", retryable: true });
+    expect(toolError(result).message).toMatch(/fetch failed: getaddrinfo ENOTFOUND/);
+  }, 10_000);
 
   it("reports a 429 as retryable, with the Retry-After seconds", async () => {
     const { state } = fakeRemote();

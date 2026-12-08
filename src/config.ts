@@ -50,7 +50,9 @@ export async function parseConfig(opts: ParseConfigOptions): Promise<ResolvedCon
   }
 
   const rawKey = flagKey ?? opts.env.RENDOBAR_API_KEY ?? fileCreds.apiKey;
-  const apiBase = flagBase ?? fileCreds.apiBase ?? DEFAULT_API_BASE;
+  const mcpOverride = parseFlag(opts.argv, "--mcp-url") ?? opts.env.RENDOBAR_MCP_URL;
+  // A remote MCP URL given alone (staging, local dev) also points uploads at that host.
+  const apiBase = flagBase ?? fileCreds.apiBase ?? originOf(mcpOverride) ?? DEFAULT_API_BASE;
 
   // A missing key is NOT an error: the server boots keyless so tools can be
   // listed (tool execution then fails with a clear message — see getSdk). But a
@@ -65,7 +67,7 @@ export async function parseConfig(opts: ParseConfigOptions): Promise<ResolvedCon
   const toolsets = parseFlag(opts.argv, "--toolsets") ?? opts.env.RENDOBAR_TOOLSETS;
   let mcpUrl: URL;
   try {
-    mcpUrl = new URL(parseFlag(opts.argv, "--mcp-url") ?? opts.env.RENDOBAR_MCP_URL ?? `${apiBase.replace(/\/+$/, "")}/mcp`);
+    mcpUrl = new URL(mcpOverride ?? `${apiBase.replace(/\/+$/, "")}/mcp`);
   } catch {
     throw new ConfigError("Invalid RENDOBAR_MCP_URL: it must be an absolute URL such as https://api.rendobar.com/mcp.");
   }
@@ -101,6 +103,16 @@ function parseFlag(argv: string[], name: string): string | undefined {
     }
   }
   return undefined;
+}
+
+/** The origin of a URL, or undefined when there is none or it does not parse (reported later). */
+function originOf(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return undefined;
+  }
 }
 
 /** https anywhere, http only to this machine (local development and tests). */

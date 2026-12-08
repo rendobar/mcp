@@ -285,7 +285,7 @@ env:
 | `--toolsets` | `RENDOBAR_TOOLSETS` | the hosted server's defaults (`core`, `media`, `jobs`, `assets`) |
 | `--mcp-url` | `RENDOBAR_MCP_URL` | `https://api.rendobar.com/mcp` |
 
-`--toolsets` is passed to the hosted server as `?toolsets=`. Use a comma list such as `media,jobs,storage`, or `all`.
+Given alone, `--mcp-url` also sends `upload_file` to that URL's host, so pointing it at another environment moves both. `--toolsets` is passed to the hosted server as `?toolsets=`. Use a comma list such as `media,jobs,storage`, or `all`.
 
 Runs on **macOS, Linux and Windows**. Every release is tested on all three in CI. There are no native dependencies, so architecture does not matter: x64 and arm64 both work. Needs Node 20.10 or later, and the server checks at startup and exits with a clear message on older versions. Runtime dependencies: `@modelcontextprotocol/sdk` (the stdio and Streamable HTTP transports), `@rendobar/sdk` (uploads and the startup key check) and `zod`.
 
