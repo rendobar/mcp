@@ -28,7 +28,7 @@
   <img src="https://img.shields.io/node/v/@rendobar/mcp?style=flat-square&color=059669" alt="Node version">
 </p>
 
-`@rendobar/mcp` is the official Model Context Protocol server for [Rendobar](https://rendobar.com), a serverless media processing API. The server runs locally over stdio and reads files straight from your disk, so an AI agent can take a file off your machine, process it on Rendobar's infrastructure, and hand back a hosted URL.
+`@rendobar/mcp` is the official Model Context Protocol server for [Rendobar](https://rendobar.com), a serverless media processing API. It runs locally over stdio and forwards every MCP message to the hosted server at `https://api.rendobar.com/mcp`, so your agent sees the same tools as claude.ai or ChatGPT, kept current without a release of this package. It adds one tool of its own, `upload_file`, because only a process on your machine can read files from your disk: an agent can take a file off your machine, process it on Rendobar's infrastructure, and hand back a hosted URL.
 
 Rendobar covers both sides of media work.
 
@@ -115,7 +115,7 @@ what the chosen model can actually render.
 
 ## The rest of the surface
 
-Six more tools, and the prompts that reach them.
+More of the hosted tools, and the prompts that reach them.
 
 > **You:** What can Rendobar actually do?
 
@@ -134,8 +134,8 @@ README enumerates job types. A new one appears here without a release.
 
 ```jsonc
 get_account {}
-// → { "balance": "$4.86", "balanceUsd": 4.86, "plan": "free", "isPro": false,
-//     "limits": { "concurrentJobs": 1, "maxFileSize": "500 MB", "jobTimeoutMin": 60 } }
+// → { "balance": "$4.86", "plan": "free",
+//     "limits": { "activeJobs": "0/1", "maxFileSize": "500 MB", ... }, ... }
 ```
 
 Worth a call before submitting something expensive.
@@ -178,7 +178,7 @@ agent has no use for. Use the id in `destinations`, or as
 > **You:** What's already in the archive bucket?
 
 ```jsonc
-list_storage_files { "storageId": "raw-archive" }
+browse_storage { "storageId": "raw-archive" }
 // → { "folders": [ { "prefix": "2026/", "uri": "storage://raw-archive/2026/" } ],
 //     "files": [ { "key": "notes.txt", "size": 800, "lastModified": "2026-09-01T00:00:00.000Z",
 //                  "uri": "storage://raw-archive/notes.txt" } ],
@@ -186,18 +186,20 @@ list_storage_files { "storageId": "raw-archive" }
 ```
 
 Every entry carries its own `storage://` uri, ready to hand straight to
-`submit_job`. Pass a folder's prefix to go one level deeper.
+`submit_job`. Pass a folder's prefix to go one level deeper. `browse_storage` is
+in the `storage` toolset, so start the server with `--toolsets=media,jobs,assets,storage`.
 
 ## Install
 
-Rendobar has two MCP servers. Pick by whether the agent needs your filesystem.
+Rendobar has two ways in. Pick by whether the agent needs your filesystem.
 
 | | `@rendobar/mcp` (this package) | Hosted (`api.rendobar.com/mcp`) |
 |---|---|---|
-| Transport | stdio, spawned by your client | Streamable HTTP |
-| Reads local files | Yes. That is the reason it exists | No. The server has no disk |
+| Transport | stdio, spawned by your client, forwarding to the hosted server | Streamable HTTP |
+| Tools | The hosted tools, plus `upload_file` | The hosted tools |
+| Reads local files | Yes, through `upload_file`. That is the reason it exists | No. The server has no disk |
 | Auth | API key | OAuth in the browser, or a Bearer key |
-| Best for | Claude Desktop, Cursor, Cline, Zed | claude.ai, ChatGPT, hosted gateways |
+| Best for | Claude Desktop, Cursor, Claude Code with local files | claude.ai, ChatGPT, hosted gateways |
 
 **Hosted, no API key**, one command:
 
@@ -205,20 +207,15 @@ Rendobar has two MCP servers. Pick by whether the agent needs your filesystem.
 claude mcp add --transport http rendobar https://api.rendobar.com/mcp
 ```
 
-**Local**, for filesystem access. Get a key at [app.rendobar.com](https://app.rendobar.com) → Settings → API Keys, then:
+For the local server, get a key at [app.rendobar.com](https://app.rendobar.com) → Settings → API Keys. Already ran `rb login` with the Rendobar CLI? Leave the key out: the server finds the credentials file.
+
+**Claude Code:**
 
 ```bash
 claude mcp add rendobar -s user --env RENDOBAR_API_KEY=rb_... -- npx -y @rendobar/mcp
 ```
 
-Already ran `rb login` with the Rendobar CLI? Drop `--env`. The server finds the credentials file.
-
-<details>
-<summary><strong>Claude Desktop, Cursor, Cline, Windsurf</strong></summary>
-
-Same block for all four. Claude Desktop: `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows). Cursor: `~/.cursor/mcp.json` on every OS. Windsurf: `~/.codeium/windsurf/mcp_config.json` on every OS. Cline: MCP panel → Configure.
-
-On Linux, use Cursor, Windsurf, Cline, Zed, VS Code or Continue. Claude Desktop has no Linux build, so it is the one client on this list you cannot use there. The server itself runs fine on Linux.
+**Cursor**, in `~/.cursor/mcp.json` (every OS):
 
 ```json
 {
@@ -232,11 +229,12 @@ On Linux, use Cursor, Windsurf, Cline, Zed, VS Code or Continue. Claude Desktop 
 }
 ```
 
-Restart the client afterwards.
-</details>
+**Claude Desktop**, the same block in `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows). Restart Claude Desktop afterwards. Claude Desktop has no Linux build; on Linux use Cursor, Claude Code, Zed, VS Code or Cline.
 
 <details>
-<summary><strong>Zed, VS Code, Continue</strong></summary>
+<summary><strong>Windsurf, Cline, Zed, VS Code, Continue</strong></summary>
+
+Windsurf (`~/.codeium/windsurf/mcp_config.json`) and Cline (MCP panel → Configure) take the Cursor block above.
 
 Zed uses `context_servers` instead of `mcpServers`, in `~/.config/zed/settings.json`:
 
@@ -279,21 +277,29 @@ env:
 ```
 </details>
 
+### Options
+
+| Flag | Environment | Default |
+|---|---|---|
+| `--api-key` | `RENDOBAR_API_KEY` | the credentials file |
+| `--toolsets` | `RENDOBAR_TOOLSETS` | the hosted server's defaults (`core`, `media`, `jobs`, `assets`) |
+| `--mcp-url` | `RENDOBAR_MCP_URL` | `https://api.rendobar.com/mcp` |
+
+`--toolsets` is passed to the hosted server as `?toolsets=`. Use a comma list such as `media,jobs,storage`, or `all`.
+
 Runs on **macOS, Linux and Windows**. Every release is tested on all three in CI. There are no native dependencies, so architecture does not matter: x64 and arm64 both work. Needs Node 20.10 or later, and the server checks at startup and exits with a clear message on older versions.
 
 ## Tools
 
+The tool list is the hosted server's, read live on every `tools/list`, so new hosted tools reach you without updating this package. Ask your client to list them, or see [rendobar.com/docs/mcp-server](https://rendobar.com/docs/mcp-server).
+
+This package adds one tool:
+
 | Tool | Purpose |
 |---|---|
-| `upload_file` | Upload a local file. Returns a URL to use in `submit_job`. |
-| `list_job_types` | Every active job type, read live. Call this first. |
-| `submit_job` | Submit a job of any type. |
-| `get_job` | Status and result. Pass `wait: true` to long-poll for ~50s. |
-| `list_jobs` | Recent jobs. |
-| `cancel_job` | Cancel a waiting, dispatched or running job. |
-| `get_account` | Balance, plan limits, active job count. |
-| `list_storage` | Buckets connected on the Storage page, for `storage://` inputs and `destinations`. |
-| `list_storage_files` | Folders and files in a connected bucket, each with its `storage://` URI. |
+| `upload_file` | Upload a file from your disk. Returns a URL to use in `submit_job`. Runs the hosted `upload_media` and `complete_upload` for you, including multipart uploads of large files. |
+
+`upload_file` is listed only when the hosted list has `upload_media`, which is in the `media` toolset.
 
 ## Job types
 
@@ -323,7 +329,7 @@ A `submit_job` input can point at a previous job's output, so a multi-step edit 
 
 ### Your own storage
 
-A file in a bucket connected on the [Storage page](https://app.rendobar.com/storage) is an input as `storage://<id>/<path>`. Add `destinations: ["storage://<id>"]` to `submit_job` and the output is written back to the bucket once the job completes, reported per bucket in `get_job`'s `deliveries`. `list_storage` gives the ids and `list_storage_files` the paths. An API key made before September 13, 2026 cannot read storage, so create a new one. Credentials saved by `rb login` need a fresh `rb login` once `rb` asks for storage access.
+A file in a bucket connected on the [Storage page](https://app.rendobar.com/storage) is an input as `storage://<id>/<path>`. Add `destinations: ["storage://<id>"]` to `submit_job` and the output is written back to the bucket once the job completes, reported per bucket in `get_job`'s `deliveries`. `list_storage` gives the ids and `browse_storage` the paths. An API key made before September 13, 2026 cannot read storage, so create a new one. Credentials saved by `rb login` need a fresh `rb login` once `rb` asks for storage access.
 
 ## Authentication
 
@@ -335,19 +341,13 @@ Three sources, first match wins:
 
 Installed as a `.mcpb` extension, the key goes in the extension's own settings field and none of the three above apply.
 
-The server starts without a key so clients and directories can list its tools, and it makes no network call at startup. Nothing it advertises depends on the registry, so the job type list can never be baked into a build. `list_job_types` reads it live instead, and because `GET /jobs/types` is public it answers without a key at all. Every other tool returns a clear error until a key is set.
+The key is sent to the hosted server as `Authorization: Bearer rb_...`, the same as any API call. The hosted server needs it for every request, tool listing included, so without a key the client's first request fails with a message that names `RENDOBAR_API_KEY`.
 
 If you do not need Rendobar to read files off your machine, the hosted server at `https://api.rendobar.com/mcp` signs you in through the browser and there is no key to manage. The local server exists for disk access, and the key is the price of it.
 
 ## Telemetry
 
-The server reports anonymous usage through PostHog's MCP Analytics SDK: tool name, success, duration, and the agent's stated intent.
-
-It never sends your parameters or responses. File URLs, job configs, and outputs are stripped before anything leaves the process. Events carry no account identity and build no person profile. It is off in CI automatically.
-
-```bash
-DO_NOT_TRACK=1        # or RENDOBAR_TELEMETRY=0
-```
+None. This package sends nothing except the MCP messages your client sends, to the hosted server, and the bytes of files you pass to `upload_file`, to the presigned storage URL the hosted server hands out.
 
 ## Troubleshooting
 
@@ -358,7 +358,9 @@ DO_NOT_TRACK=1        # or RENDOBAR_TELEMETRY=0
 
 **Windows can't find `npx`.** Use `"command": "npx.cmd"` if your client doesn't resolve it.
 
-**Tools appear but calls fail with "No Rendobar API key configured".** Expected with no key set. The server advertises tools so clients can list them, but calls need credentials. Set `RENDOBAR_API_KEY`, pass `--api-key`, or run `rb login`. Startup logs a `no_api_key` warning to stderr.
+**The server connects but lists no tools, or fails with "Authentication required".** No key was found, or the key was revoked. Set `RENDOBAR_API_KEY`, pass `--api-key`, or run `rb login`. Startup logs a `no_api_key` warning to stderr when no key is set.
+
+**A tool you expected is missing.** It is in a toolset this connection did not select. Pass `--toolsets=` with the toolsets you want, or `all`.
 
 **Calls that used to work start failing.** Check [status.rendobar.com](https://status.rendobar.com) for an incident before changing your setup.
 
@@ -369,13 +371,13 @@ DO_NOT_TRACK=1        # or RENDOBAR_TELEMETRY=0
 
 Full policy: **[rendobar.com/privacy](https://rendobar.com/privacy/)**. What this server does specifically:
 
-**Collected.** Your API key, read from the flag, the environment, or the credentials file. Job inputs you pass to a tool, and files you point `upload_file` at, are sent to the Rendobar API to run the job you asked for. Anonymous telemetry covers the tool name, whether it succeeded, how long it took, and the agent's stated intent.
+**Collected.** Your API key, read from the flag, the environment, or the credentials file. Every MCP message your client sends is forwarded to the hosted Rendobar server, and files you point `upload_file` at are uploaded to Rendobar's storage, to run the jobs you ask for. This package collects no telemetry of its own.
 
-**Not collected.** Tool parameters and responses. File URLs, job configs, and outputs are stripped before any telemetry leaves the process. Telemetry carries no account identity and builds no person profile. Nothing is read from your disk except the file paths you explicitly pass to `upload_file`.
+**Not collected.** Nothing is read from your disk except the file paths you explicitly pass to `upload_file`.
 
-**Storage.** Uploaded inputs and job outputs live in Rendobar's storage and are removed on the retention schedule for your plan. Telemetry goes to PostHog. The server keeps nothing on your machine beyond the credentials file the CLI writes.
+**Storage.** Uploaded inputs and job outputs live in Rendobar's storage and are removed on the retention schedule for your plan. The server keeps nothing on your machine beyond the credentials file the CLI writes.
 
-**Third parties.** Rendobar (job execution and storage) and PostHog (anonymous telemetry). Opt out of telemetry entirely with `DO_NOT_TRACK=1` or `RENDOBAR_TELEMETRY=0`.
+**Third parties.** None. Rendobar runs the jobs and stores the files.
 
 **Contact.** [support@rendobar.com](mailto:support@rendobar.com), or open an issue on this repo.
 

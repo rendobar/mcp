@@ -120,4 +120,31 @@ describe("parseConfig", () => {
     });
     expect(cfg.apiKey).toBe("rb_spaced");
   });
+
+  it("forwards to <api-base>/mcp by default", async () => {
+    const cfg = await parseConfig({ argv: ["--api-base=https://staging/"], env: {}, credsPath: "/no/such/file" });
+    expect(cfg.mcpUrl.href).toBe("https://staging/mcp");
+  });
+
+  it("takes the remote URL and toolsets from env, flags winning", async () => {
+    const fromEnv = await parseConfig({
+      argv: [],
+      env: { RENDOBAR_MCP_URL: "https://env.test/mcp", RENDOBAR_TOOLSETS: "media,storage" },
+      credsPath: "/no/such/file",
+    });
+    expect(fromEnv.mcpUrl.href).toBe("https://env.test/mcp?toolsets=media%2Cstorage");
+
+    const fromFlags = await parseConfig({
+      argv: ["--mcp-url=https://flag.test/mcp", "--toolsets=all"],
+      env: { RENDOBAR_MCP_URL: "https://env.test/mcp", RENDOBAR_TOOLSETS: "media" },
+      credsPath: "/no/such/file",
+    });
+    expect(fromFlags.mcpUrl.href).toBe("https://flag.test/mcp?toolsets=all");
+  });
+
+  it("rejects a remote URL that does not parse", async () => {
+    await expect(
+      parseConfig({ argv: [], env: { RENDOBAR_MCP_URL: "not a url" }, credsPath: "/no/such/file" }),
+    ).rejects.toThrow(ConfigError);
+  });
 });

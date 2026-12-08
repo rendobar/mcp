@@ -18,6 +18,8 @@ export interface ResolvedConfig {
    */
   apiKey: string | null;
   apiBase: string;
+  /** The remote MCP endpoint every message is forwarded to, with `?toolsets=` when one was chosen. */
+  mcpUrl: URL;
   logLevel: "debug" | "info" | "warn" | "error";
 }
 
@@ -63,6 +65,15 @@ export async function parseConfig(opts: ParseConfigOptions): Promise<ResolvedCon
     );
   }
 
+  const toolsets = parseFlag(opts.argv, "--toolsets") ?? opts.env.RENDOBAR_TOOLSETS;
+  let mcpUrl: URL;
+  try {
+    mcpUrl = new URL(parseFlag(opts.argv, "--mcp-url") ?? opts.env.RENDOBAR_MCP_URL ?? `${apiBase.replace(/\/+$/, "")}/mcp`);
+  } catch {
+    throw new ConfigError("Invalid RENDOBAR_MCP_URL: it must be an absolute URL such as https://api.rendobar.com/mcp.");
+  }
+  if (toolsets !== undefined && toolsets !== "") mcpUrl.searchParams.set("toolsets", toolsets);
+
   const logLevelRaw = opts.env.RENDOBAR_LOG_LEVEL ?? "info";
   if (!VALID_LEVELS.has(logLevelRaw)) {
     throw new ConfigError(
@@ -73,6 +84,7 @@ export async function parseConfig(opts: ParseConfigOptions): Promise<ResolvedCon
   return {
     apiKey,
     apiBase,
+    mcpUrl,
     logLevel: logLevelRaw as ResolvedConfig["logLevel"],
   };
 }

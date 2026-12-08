@@ -4,8 +4,8 @@ Guide for agents and humans working on the Rendobar MCP server. Companion to the
 
 ## TL;DR
 
-- **What this is**: the local stdio Model Context Protocol server for Rendobar. Single ESM bundle, ~6 tools, public, MIT.
-- **SDK source**: lives in the [rendobar/rendobar](https://github.com/rendobar/rendobar) monorepo under `packages/sdk/`. Consumed here as `@rendobar/sdk` from npm.
+- **What this is**: the local stdio Model Context Protocol server for Rendobar. It forwards every message to the hosted server at `https://api.rendobar.com/mcp` and adds one local tool, `upload_file`. Single ESM bundle, public, MIT.
+- **Tool source**: every other tool lives on the hosted server, in the [rendobar/rendobar](https://github.com/rendobar/rendobar) monorepo under `apps/api/src/mcp/`. Change tools there, not here.
 - **Release**: conventional commits → release-please → npm publish with provenance + `.mcpb` GitHub Release asset + official MCP registry.
 - **No manual tags, no manual version bumps.** release-please owns them.
 
@@ -14,7 +14,7 @@ Guide for agents and humans working on the Rendobar MCP server. Companion to the
 - **Never write to stdout.** It is reserved for JSON-RPC framing; one stray byte kills the connection. Logs go to stderr.
 - **Recoverable tool failures return `{ isError: true }`, not throws.** Throw only for programmer bugs.
 - **Cold-start budget < 2 s, bundle < 100 KB.** CI asserts both. No network calls at module load.
-- **One Zod version.** The SDK uses `zod/v4`; two copies break `registerTool`. Fix the dep tree, never `as any`.
+- **No hosted tool is defined here.** Only `upload_file`, because only this process can read the user's disk.
 
 ## Cross-repo brand consistency
 
