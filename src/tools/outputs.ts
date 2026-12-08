@@ -54,7 +54,8 @@ const saveOutputTool = defineTool({
     "Download a completed job's output file, or a Rendobar output URL, to a local path. " +
     "Pass jobId or url, not both. The path must be inside the client's MCP roots, or the working " +
     "directory when the client shares none. A directory saves under the output's own file name. " +
-    "An existing file is kept unless overwrite is true. Dotfiles and program files are refused.",
+    "An existing file is kept unless overwrite is true. Only media and data extensions are written " +
+    "(video, audio, image, .json .srt .vtt .ass .txt .csv .zip).",
   inputSchema: {
     path: z.string().describe("Absolute or working-dir-relative destination file or directory"),
     jobId: z.string().optional().describe("A completed job; its headline output file is saved"),

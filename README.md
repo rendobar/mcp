@@ -286,7 +286,7 @@ Two tools run on your machine, because they need its disk:
 | Tool | Purpose |
 |---|---|
 | `upload_file` | Upload a local file. Returns a URL to use in `submit_job`. Limited to the client's MCP roots when it shares any, and refuses secret files (`.env`, keys, credentials, `.ssh`). |
-| `save_output` | Download a completed job's output, or a Rendobar output URL, to a local path inside the client's MCP roots (or the working directory). Never overwrites unless `overwrite: true`, and refuses secret names, dotfiles and program files. |
+| `save_output` | Download a completed job's output, or a Rendobar output URL, to a local path inside the client's MCP roots (or the working directory). Never overwrites unless `overwrite: true`, writes only media and data extensions (video, audio, image, `.json` `.srt` `.vtt` `.ass` `.txt` `.csv` `.zip`), and refuses secret names and dotfiles. |
 
 Every other tool is the hosted server's. On the first `tools/list` this package
 connects to `https://api.rendobar.com/mcp` with your credentials and lists its

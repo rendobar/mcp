@@ -90,10 +90,15 @@ export async function resolveSafe(input: string, opts: ResolveOptions): Promise<
   return real;
 }
 
-// Names a download must not take even inside the roots: anything that a shell,
-// the OS or a dev tool runs or loads on its own. Output bytes come from any
-// Rendobar account, so an injected prompt must not be able to plant code.
-const EXECUTABLE = /\.(sh|bash|zsh|command|bat|cmd|ps1|psm1|vbs|vbe|js|mjs|cjs|jse|wsf|exe|com|scr|msi|dll|lnk|app|pif|reg|hta|jar|py|rb|pl|php)$/;
+// The only extensions save_output writes. Output bytes come from any Rendobar
+// account, so an injected prompt must not be able to plant a script, a launch
+// agent or a build file: a block list of those always missed one.
+const SAVE_EXTENSIONS = [
+  "mp4", "mov", "webm", "mkv", "m4v", "avi",
+  "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus",
+  "png", "jpg", "jpeg", "webp", "gif", "avif", "heic", "tiff", "bmp", "svg",
+  "json", "srt", "vtt", "ass", "txt", "csv", "zip",
+];
 
 /**
  * Where save_output may write: inside the client's roots, or inside cwd when the
@@ -128,10 +133,13 @@ export async function resolveSaveTarget(
   // Dotfiles and dot-directories (.git/hooks, .vscode, .bashrc) configure tools.
   const segments = path.relative(root, target).split(path.sep);
   // A colon names an NTFS stream on Windows: "x.bat::$DATA" writes x.bat.
-  if (segments.some((s) => s.startsWith(".") || s.includes(":")) || EXECUTABLE.test(target.toLowerCase())) {
+  if (segments.some((s) => s.startsWith(".") || s.includes(":"))) {
+    throw new Error(`Refusing to write ${path.basename(target)}: no dotfiles, dot-directories or stream names.`);
+  }
+  if (!SAVE_EXTENSIONS.includes(path.extname(target).slice(1).toLowerCase())) {
     throw new Error(
-      `Refusing to write ${path.basename(target)}: save_output writes media and data files, ` +
-        `not dotfiles or programs. Pick another name.`,
+      `Refusing to write ${path.basename(target)}: save_output only writes media and data files ` +
+        `(${SAVE_EXTENSIONS.map((e) => `.${e}`).join(" ")}). Pick a name with one of these extensions.`,
     );
   }
   // A symlink at the target would point the write somewhere unchecked.

@@ -360,11 +360,21 @@ describe("save_output", () => {
     await expect(fs.stat(path.join(root, ".env"))).rejects.toThrow();
   });
 
-  it("refuses dotfiles, dot-directories and program files", async () => {
-    for (const name of [".bashrc", path.join(".git", "hooks", "pre-commit"), "run.bat", "x.sh", "x.bat::$DATA"]) {
+  it("refuses dotfiles, dot-directories and stream names", async () => {
+    for (const name of [".bashrc", path.join(".git", "hooks", "x.mp4"), "x.mp4::$DATA"]) {
       await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
       const r = await save({ path: path.join(root, name) });
-      expect(textOf(r)).toMatch(/not dotfiles or programs/);
+      expect(textOf(r)).toMatch(/no dotfiles, dot-directories or stream names/);
+    }
+  });
+
+  it("writes only media and data extensions", async () => {
+    for (const name of ["run.bat", "x.sh", "Makefile", "package.ts", "agent.plist", "x.mp4.exe"]) {
+      const r = await save({ path: path.join(root, name) });
+      expect(textOf(r)).toMatch(/only writes media and data files \(\.mp4 .*\.zip\)/);
+    }
+    for (const name of ["a.MOV", "b.json", "c.srt"]) {
+      expect((await save({ path: path.join(root, name) })).isError).toBeFalsy();
     }
   });
 
