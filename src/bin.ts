@@ -4,6 +4,7 @@ import { createLogger } from "./logger.js";
 import { parseConfig, ConfigError, defaultCredsPath, type ResolvedConfig } from "./config.js";
 import { createRendobarMcpServer } from "./server.js";
 import { VERSION } from "./version.js";
+import { isSupportedNode, NODE_RANGE } from "./node-version.js";
 
 
 const HELP_TEXT = `@rendobar/mcp v${VERSION}
@@ -44,11 +45,11 @@ async function main(): Promise<void> {
     process.exit(0);
   }
 
-  // Node version check BEFORE importing the SDK fully.
-  const majorStr = process.versions.node.split(".")[0];
-  const major = majorStr !== undefined ? parseInt(majorStr, 10) : 0;
-  if (major < 20) {
-    process.stderr.write(`@rendobar/mcp requires Node.js 20 or later. Found: ${process.versions.node}\n`);
+  // Node version check BEFORE wiring the transport.
+  if (!isSupportedNode(process.versions.node)) {
+    process.stderr.write(
+      `@rendobar/mcp requires Node.js ${NODE_RANGE}. Found: ${process.versions.node}\n`,
+    );
     process.exit(1);
   }
 
