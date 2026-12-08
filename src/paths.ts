@@ -90,6 +90,11 @@ export async function resolveSafe(input: string, opts: ResolveOptions): Promise<
   return real;
 }
 
+// Names a download must not take even inside the roots: anything that a shell,
+// the OS or a dev tool runs or loads on its own. Output bytes come from any
+// Rendobar account, so an injected prompt must not be able to plant code.
+const EXECUTABLE = /\.(sh|bash|zsh|command|bat|cmd|ps1|psm1|vbs|vbe|js|mjs|cjs|jse|wsf|exe|com|scr|msi|dll|lnk|app|pif|reg|hta|jar|py|rb|pl|php)$/;
+
 /**
  * Where save_output may write: inside the client's roots, or inside cwd when the
  * client declares none. The file need not exist, so the parent is realpath'd and
@@ -109,7 +114,8 @@ export async function resolveSaveTarget(
   const allowed = await Promise.all(
     (opts.roots ?? [opts.cwd]).map((r) => fs.realpath(r).catch(() => null)),
   );
-  if (!allowed.some((r) => r !== null && isInside(target, r))) {
+  const root = allowed.find((r) => r !== null && isInside(target, r));
+  if (root === undefined || root === null) {
     throw new Error(
       opts.roots === undefined
         ? `Path is outside the working directory: ${path.basename(target)}`
@@ -118,6 +124,14 @@ export async function resolveSaveTarget(
   }
   if (looksSecret(target)) {
     throw new Error(`Refusing to write ${path.basename(target)}: the name is reserved for secrets.`);
+  }
+  // Dotfiles and dot-directories (.git/hooks, .vscode, .bashrc) configure tools.
+  const segments = path.relative(root, target).split(path.sep);
+  if (segments.some((s) => s.startsWith(".")) || EXECUTABLE.test(target.toLowerCase())) {
+    throw new Error(
+      `Refusing to write ${path.basename(target)}: save_output writes media and data files, ` +
+        `not dotfiles or programs. Pick another name.`,
+    );
   }
   // A symlink at the target would point the write somewhere unchecked.
   if ((await fs.lstat(target).catch(() => null))?.isSymbolicLink()) {

@@ -286,7 +286,7 @@ Two tools run on your machine, because they need its disk:
 | Tool | Purpose |
 |---|---|
 | `upload_file` | Upload a local file. Returns a URL to use in `submit_job`. Limited to the client's MCP roots when it shares any, and refuses secret files (`.env`, keys, credentials, `.ssh`). |
-| `save_output` | Download a completed job's output, or a Rendobar output URL, to a local path inside the client's MCP roots (or the working directory). Never overwrites unless `overwrite: true`, and refuses secret file names. |
+| `save_output` | Download a completed job's output, or a Rendobar output URL, to a local path inside the client's MCP roots (or the working directory). Never overwrites unless `overwrite: true`, and refuses secret names, dotfiles and program files. |
 
 Every other tool is the hosted server's. On the first `tools/list` this package
 connects to `https://api.rendobar.com/mcp` with your credentials and lists its
@@ -305,7 +305,8 @@ returns the result unchanged. The two servers cannot drift. The main ones:
 
 If the hosted server cannot be reached, or rejects your credentials, the list
 holds only the two local tools, and calling a hosted tool returns an error that
-says which.
+says which. When it was only unreachable, the server keeps retrying and tells the
+client once the hosted tools are back.
 
 ## Job types
 

@@ -68,6 +68,9 @@ export function setupMcpAnalytics(
   });
 
   instrument(server, posthog, {
+    // The conversation id is returned inside each tool's structuredContent and
+    // declared in its outputSchema. Proxied results must reach the host unchanged.
+    enableConversationId: false,
     // Never ship raw tool inputs/outputs. The SDK also auto-redacts secret-keyed
     // values and strips API-key patterns; this drops the payloads entirely.
     beforeSend: (event) => {

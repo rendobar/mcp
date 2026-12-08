@@ -3,7 +3,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { createContext } from "./context.js";
 import { SERVER_INSTRUCTIONS } from "./instructions.js";
-import { createRemote } from "./remote.js";
+import { createRemote, isTransient } from "./remote.js";
 import { LOCAL_TOOLS } from "./tools/index.js";
 import { callLocalTool, toolListing } from "./tools/util.js";
 import { setupMcpAnalytics } from "./telemetry.js";
@@ -11,6 +11,8 @@ import type { Logger } from "./logger.js";
 import type { ResolvedConfig } from "./config.js";
 import { VERSION } from "./version.js";
 
+
+const RETRY_MS = 30_000;
 
 export interface CreateServerOptions {
   config: ResolvedConfig;
@@ -36,7 +38,7 @@ export async function createRendobarMcpServer(opts: CreateServerOptions): Promis
   const server = new Server(
     { name: "rendobar", version: VERSION },
     {
-      capabilities: { tools: {}, logging: {} },
+      capabilities: { tools: { listChanged: true }, logging: {} },
       instructions: SERVER_INSTRUCTIONS,
     },
   );
@@ -57,6 +59,20 @@ export async function createRendobarMcpServer(opts: CreateServerOptions): Promis
     });
   };
 
+  // After a list without the hosted tools (offline at launch), keep trying in the
+  // background and tell the host once they are back, since hosts cache the list.
+  let retry: NodeJS.Timeout | null = null;
+  const retryLater = (): void => {
+    retry ??= setTimeout(() => {
+      retry = null;
+      remote.listTools().then(
+        () => server.sendToolListChanged().catch(() => {}),
+        (e: unknown) => { if (isTransient(e)) retryLater(); },
+      );
+    }, RETRY_MS);
+    retry.unref();
+  };
+
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     let remoteTools: Tool[] = [];
     try {
@@ -65,6 +81,7 @@ export async function createRendobarMcpServer(opts: CreateServerOptions): Promis
       // Without a credential or a network the local tools still work; calling a
       // remote tool then returns the reason as a tool error.
       opts.logger.warn({ msg: "remote_tools_unavailable", err: e instanceof Error ? e.message : String(e) });
+      if (isTransient(e)) retryLater();
     }
     return { tools: [...remoteTools.filter((t) => !localNames.has(t.name)), ...localListings] };
   });
@@ -82,6 +99,7 @@ export async function createRendobarMcpServer(opts: CreateServerOptions): Promis
   return {
     server,
     cleanup: async () => {
+      if (retry !== null) clearTimeout(retry);
       await remote.close();
       if (shutdownAnalytics) await shutdownAnalytics();
     },

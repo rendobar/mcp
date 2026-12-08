@@ -9,8 +9,8 @@ import { defineTool, type AnyToolDef, widen } from "./util.js";
 import { resolveSaveTarget } from "../paths.js";
 import { getSdk, type RendobarContext } from "../context.js";
 
-// Job outputs are served from the public CDN. The API host is allowed too so a
-// staging or local --api-base can serve its own outputs.
+// Job outputs are signed links on the API host (<apiBase>/dl/<jobId>?token=...),
+// and some files sit on the public CDN.
 const CDN_ORIGIN = "https://cdn.rendobar.com";
 
 // The headline file of a completed job, from GET /jobs/:id (see the remote get_job).
@@ -34,9 +34,17 @@ async function outputUrlOfJob(ctx: RendobarContext, jobId: string): Promise<stri
 function checkOutputUrl(raw: string, apiBase: string): URL {
   const url = new URL(raw);
   if (url.origin !== CDN_ORIGIN && url.origin !== new URL(apiBase).origin) {
-    throw new Error(`Only Rendobar output URLs can be saved (${CDN_ORIGIN}/...). Got ${url.origin}.`);
+    throw new Error(`Only Rendobar output URLs can be saved, from get_job or list_jobs. Got ${url.origin}.`);
   }
   return url;
+}
+
+// filename="..." from Content-Disposition, as a bare name. resolveSaveTarget
+// still checks it like any other name.
+function fileNameOf(disposition: string | null): string | null {
+  const match = disposition?.match(/filename="([^"]+)"/);
+  if (!match?.[1]) return null;
+  return path.basename(match[1].replaceAll("\\", "/")) || null;
 }
 
 const saveOutputTool = defineTool({
@@ -45,8 +53,8 @@ const saveOutputTool = defineTool({
   description:
     "Download a completed job's output file, or a Rendobar output URL, to a local path. " +
     "Pass jobId or url, not both. The path must be inside the client's MCP roots, or the working " +
-    "directory when the client shares none. A directory saves under the URL's file name. An existing " +
-    "file is kept unless overwrite is true.",
+    "directory when the client shares none. A directory saves under the output's own file name. " +
+    "An existing file is kept unless overwrite is true. Dotfiles and program files are refused.",
   inputSchema: {
     path: z.string().describe("Absolute or working-dir-relative destination file or directory"),
     jobId: z.string().optional().describe("A completed job; its headline output file is saved"),
@@ -70,27 +78,30 @@ const saveOutputTool = defineTool({
     else throw new Error("Pass exactly one of jobId or url.");
     const url = checkOutputUrl(raw, ctx.config.apiBase);
 
-    const roots = (await ctx.listRoots?.()) ?? undefined;
-    const target = await resolveSaveTarget(args.path, path.basename(url.pathname) || "output", {
-      cwd: process.cwd(),
-      roots,
-    });
-
-    // No credentials: outputs are public URLs. No redirects: a redirect could
-    // leave the allowed hosts.
+    // No credentials: output links are signed or public. No redirects: a
+    // redirect could leave the allowed hosts.
     const res = await fetch(url, { redirect: "error", signal: extra.signal });
     if (!res.ok || res.body === null) {
       throw new Error(`Download failed: HTTP ${res.status}.`);
     }
+    const body = res.body;
 
-    // `wx` refuses an existing file atomically and never follows a symlink.
-    // Overwrite goes through a temp file and a rename, which replaces the entry
-    // itself rather than writing through whatever it points at.
-    const dest = args.overwrite === true ? `${target}.${randomUUID()}.part` : target;
+    let target = args.path;
+    let dest: string;
     let out;
     try {
+      // The name for a directory target: the download's own file name (an output
+      // link ends in the job id), then the URL's last segment.
+      const name = fileNameOf(res.headers.get("content-disposition")) ?? (path.basename(url.pathname) || "output");
+      const roots = (await ctx.listRoots?.()) ?? undefined;
+      target = await resolveSaveTarget(args.path, name, { cwd: process.cwd(), roots });
+      // `wx` refuses an existing file atomically and never follows a symlink.
+      // Overwrite goes through a temp file and a rename, which replaces the entry
+      // itself rather than writing through whatever it points at.
+      dest = args.overwrite === true ? `${target}.${randomUUID()}.part` : target;
       out = await fs.open(dest, "wx");
     } catch (e) {
+      await body.cancel().catch(() => {});
       if (e instanceof Error && "code" in e && e.code === "EEXIST") {
         throw new Error(`${path.basename(target)} already exists. Pass overwrite: true to replace it.`);
       }
@@ -98,7 +109,7 @@ const saveOutputTool = defineTool({
     }
     try {
       // The web and Node ReadableStream types differ only in their declarations.
-      await pipeline(Readable.fromWeb(res.body as NodeReadableStream<Uint8Array>), out.createWriteStream());
+      await pipeline(Readable.fromWeb(body as NodeReadableStream<Uint8Array>), out.createWriteStream());
       if (dest !== target) await fs.rename(dest, target);
     } catch (e) {
       await fs.rm(dest, { force: true });

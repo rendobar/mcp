@@ -5,6 +5,7 @@ import {
 } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
   CallToolResultSchema,
+  ErrorCode,
   McpError,
   type CallToolRequest,
   type CallToolResult,
@@ -31,6 +32,18 @@ export interface Remote {
   close(): Promise<void>;
 }
 
+/** A failure a later retry can fix: the network or the server, not the credentials. */
+export function isTransient(e: unknown): boolean {
+  if (e instanceof ConfigError) return false;
+  if (e instanceof StreamableHTTPError) return e.code !== 401 && e.code !== 403;
+  return true;
+}
+
+// A JSON-RPC error answered by the remote (unknown tool, invalid params) is the
+// call's fault; the connection is fine. Timeouts and closed connections are not.
+const answeredByRemote = (e: unknown): e is McpError =>
+  e instanceof McpError && e.code !== ErrorCode.RequestTimeout && e.code !== ErrorCode.ConnectionClosed;
+
 export function createRemote(ctx: RendobarContext): Remote {
   let client: Promise<Client> | null = null;
   let tools: Tool[] | null = null;
@@ -43,56 +56,80 @@ export function createRemote(ctx: RendobarContext): Remote {
     return fetch(url, { ...init, headers });
   };
 
-  const connect = async (): Promise<Client> => {
+  // A promise of the client, not the client, so a failure can drop exactly the
+  // connection it came from.
+  const connect = async (): Promise<{ conn: Promise<Client> }> => {
     bearerToken(ctx.config); // fail before any network when there is no credential
     await ensureFreshOAuth(ctx);
-    client ??= (async () => {
+    const conn = (client ??= (async () => {
       const c = new Client({ name: "rendobar-mcp", version: VERSION });
       const transport = new StreamableHTTPClientTransport(new URL(`${ctx.config.apiBase}/mcp`), {
         fetch: authedFetch,
       });
       await c.connect(transport, { timeout: CONNECT_TIMEOUT_MS });
       return c;
-    })().catch((e: unknown) => {
-      client = null;
-      throw e;
-    });
-    return client;
+    })());
+    conn.catch(() => drop(conn));
+    return { conn };
   };
 
-  const reset = (): void => {
-    const old = client;
+  // Drops only the connection that failed: a concurrent call may already have
+  // opened a new one.
+  const drop = (failed: Promise<Client>): void => {
+    if (client !== failed) return;
     client = null;
-    void old?.then((c) => c.close()).catch(() => {});
+    tools = null;
+    void failed.then((c) => c.close()).catch(() => {});
   };
+
+  const fetchTools = async (c: Client): Promise<Tool[]> => {
+    const all: Tool[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await c.listTools(cursor === undefined ? {} : { cursor });
+      all.push(...page.tools);
+      cursor = page.nextCursor;
+    } while (cursor !== undefined);
+    return all;
+  };
+
+  const forward = async (conn: Promise<Client>, params: CallToolRequest["params"], signal: AbortSignal) =>
+    // client.request, not client.callTool: callTool validates structuredContent
+    // against the cached outputSchema and throws. The remote is the authority;
+    // its result goes back to the host unchanged.
+    (await conn).request({ method: "tools/call", params }, CallToolResultSchema, {
+      signal,
+      timeout: CALL_TIMEOUT_MS,
+    });
 
   return {
     async listTools() {
       if (tools !== null) return tools;
-      const c = await connect();
-      const all: Tool[] = [];
-      let cursor: string | undefined;
-      do {
-        const page = await c.listTools(cursor === undefined ? {} : { cursor });
-        all.push(...page.tools);
-        cursor = page.nextCursor;
-      } while (cursor !== undefined);
-      tools = all;
-      return tools;
+      const { conn } = await connect();
+      try {
+        tools = await fetchTools(await conn);
+        return tools;
+      } catch (e) {
+        if (!answeredByRemote(e)) drop(conn);
+        throw e;
+      }
     },
 
     async callTool(params, signal) {
+      let conn: Promise<Client> | null = null;
       try {
-        const c = await connect();
-        // client.request, not client.callTool: callTool validates structuredContent
-        // against the cached outputSchema and throws. The remote is the authority;
-        // its result goes back to the host unchanged.
-        return await c.request({ method: "tools/call", params }, CallToolResultSchema, {
-          signal,
-          timeout: CALL_TIMEOUT_MS,
-        });
+        ({ conn } = await connect());
+        try {
+          return await forward(conn, params, signal);
+        } catch (e) {
+          // An expired remote session: nothing ran, so reconnect and send it once more.
+          if (!(e instanceof StreamableHTTPError && e.code === 404)) throw e;
+          drop(conn);
+          ({ conn } = await connect());
+          return await forward(conn, params, signal);
+        }
       } catch (e) {
-        if (!(e instanceof McpError)) reset();
+        if (conn !== null && !answeredByRemote(e) && !(e instanceof ConfigError)) drop(conn);
         return errorResult(e);
       }
     },
@@ -107,16 +144,15 @@ export function createRemote(ctx: RendobarContext): Remote {
 
 /** A tool result the agent can read, in the same error shape the remote uses. */
 function errorResult(e: unknown): CallToolResult {
-  const auth = e instanceof StreamableHTTPError && (e.code === 401 || e.code === 403);
-  const message =
-    e instanceof ConfigError
-      ? e.message
-      : auth
-        ? "Rendobar rejected the credentials. Check the API key, or run 'rb login' again."
-        : `Could not reach the Rendobar MCP server: ${e instanceof Error ? e.message : String(e)}`;
-  const code = e instanceof ConfigError || auth ? "UNAUTHORIZED" : "REMOTE_UNAVAILABLE";
-  return {
+  const text = (code: string, message: string, retryable: boolean): CallToolResult => ({
     isError: true,
-    content: [{ type: "text", text: JSON.stringify({ error: { code, message, retryable: code === "REMOTE_UNAVAILABLE" } }) }],
-  };
+    content: [{ type: "text", text: JSON.stringify({ error: { code, message, retryable } }) }],
+  });
+  if (answeredByRemote(e)) return text("INVALID_REQUEST", e.message, false);
+  if (e instanceof ConfigError) return text("UNAUTHORIZED", e.message, false);
+  if (!isTransient(e)) {
+    return text("UNAUTHORIZED", "Rendobar rejected the credentials. Check the API key, or run 'rb login' again.", false);
+  }
+  const reason = e instanceof Error ? e.message : String(e);
+  return text("REMOTE_UNAVAILABLE", `Could not reach the Rendobar MCP server: ${reason}`, true);
 }

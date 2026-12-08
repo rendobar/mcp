@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { createServer, type IncomingMessage, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { promises as fs } from "node:fs";
@@ -13,7 +13,9 @@ import {
   CallToolRequestSchema,
   CallToolResultSchema,
   ListRootsRequestSchema,
+  ErrorCode,
   ListToolsRequestSchema,
+  McpError,
   type CallToolResult,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
@@ -61,7 +63,7 @@ const FAILED_RESULT: CallToolResult = {
 const JOB = { id: "job_1", status: "complete", output: { data: null, file: { url: "" }, files: [], expiresAt: null } };
 const FILE_BODY = "rendered bytes";
 
-interface Seen { path: string; auth: string | undefined; client: string | undefined }
+interface Seen { method: string | undefined; path: string; auth: string | undefined; client: string | undefined }
 
 let http: HttpServer;
 let base: string;
@@ -71,22 +73,37 @@ let validTokens = new Set(["rb_test"]);
 function remoteServer(): Server {
   const s = new Server({ name: "remote", version: "1.0.0" }, { capabilities: { tools: {} } });
   s.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [...REMOTE_TOOLS, SHADOWED] }));
-  s.setRequestHandler(CallToolRequestSchema, (req) =>
-    req.params.name === "get_job" ? GET_JOB_RESULT : FAILED_RESULT,
-  );
+  s.setRequestHandler(CallToolRequestSchema, (req) => {
+    if (req.params.name === "boom") throw new McpError(ErrorCode.InvalidParams, "jobId is required");
+    return req.params.name === "get_job" ? GET_JOB_RESULT : FAILED_RESULT;
+  });
   return s;
 }
 
 async function handle(req: IncomingMessage, res: import("node:http").ServerResponse): Promise<void> {
   const url = req.url ?? "/";
-  seen.push({ path: url, auth: req.headers.authorization, client: req.headers["x-rendobar-client"] as string | undefined });
+  const client = req.headers["x-rendobar-client"];
+  seen.push({ method: req.method, path: url, auth: req.headers.authorization, client: typeof client === "string" ? client : undefined });
   if (url === "/files/out.mp4") {
     res.end(FILE_BODY);
     return;
   }
+  // The real shape of an output link: a signed path named by the job id, with
+  // the file name only in Content-Disposition.
+  if (url.startsWith("/dl/job_1?")) {
+    res.setHeader("content-disposition", 'attachment; filename="clip.mp4"');
+    res.end(FILE_BODY);
+    return;
+  }
+  if (url === "/redirect") {
+    res.statusCode = 302;
+    res.setHeader("location", "/files/out.mp4");
+    res.end();
+    return;
+  }
   if (url === "/jobs/job_1") {
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ data: { ...JOB, output: { ...JOB.output, file: { url: `${base}/files/out.mp4` } } } }));
+    res.end(JSON.stringify({ data: { ...JOB, output: { ...JOB.output, file: { url: `${base}/dl/job_1?token=t&exp=1` } } } }));
     return;
   }
   if (url === "/auth/oauth2/token") {
@@ -122,8 +139,12 @@ beforeEach(() => {
   validTokens = new Set(["rb_test"]);
 });
 
-async function connect(config: Partial<ResolvedConfig> = {}, roots: string[] | null = null) {
-  const { server, cleanup } = await createRendobarMcpServer({
+async function connect(
+  config: Partial<ResolvedConfig> = {},
+  roots: string[] | null = null,
+  create: typeof createRendobarMcpServer = createRendobarMcpServer,
+) {
+  const { server, cleanup } = await create({
     config: { apiKey: "rb_test", apiBase: base, logLevel: "error", ...config },
     logger: createLogger({ level: "error" }),
   });
@@ -176,6 +197,11 @@ describe("proxy of the remote MCP server", () => {
     expect(ok).toEqual(GET_JOB_RESULT);
     const failed = await client.callTool({ name: "cancel_job", arguments: {} });
     expect(failed).toEqual(FAILED_RESULT);
+    // A JSON-RPC error from the remote is the call's fault, not an outage.
+    const rejected = await client.callTool({ name: "boom", arguments: {} });
+    expect(JSON.parse(textOf(rejected))).toMatchObject({
+      error: { code: "INVALID_REQUEST", message: expect.stringContaining("jobId is required"), retryable: false },
+    });
     await close();
   });
 
@@ -278,11 +304,12 @@ describe("save_output", () => {
     expect(seen.find((s) => s.path === "/files/out.mp4")?.auth).toBeUndefined();
   });
 
-  it("saves a completed job's output by jobId", async () => {
-    const target = path.join(root, "job.mp4");
-    const r = await save({ url: undefined, jobId: "job_1", path: target });
+  it("saves a completed job's output by jobId, named from the download", async () => {
+    const dir = await fs.mkdtemp(path.join(root, "job-"));
+    const r = await save({ url: undefined, jobId: "job_1", path: dir });
     expect(r.isError).toBeFalsy();
-    expect(await fs.readFile(target, "utf8")).toBe(FILE_BODY);
+    expect(await fs.readFile(path.join(dir, "clip.mp4"), "utf8")).toBe(FILE_BODY);
+    expect(seen.find((s) => s.path.startsWith("/dl/"))?.auth).toBeUndefined();
   });
 
   it("saves under the URL's file name when the path is a directory", async () => {
@@ -319,6 +346,32 @@ describe("save_output", () => {
     await expect(fs.stat(path.join(root, ".env"))).rejects.toThrow();
   });
 
+  it("refuses dotfiles, dot-directories and program files", async () => {
+    for (const name of [".bashrc", path.join(".git", "hooks", "pre-commit"), "run.bat", "x.sh"]) {
+      await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
+      const r = await save({ path: path.join(root, name) });
+      expect(textOf(r)).toMatch(/not dotfiles or programs/);
+    }
+  });
+
+  it("refuses to write through a symlink at the target", async (t) => {
+    const link = path.join(root, "link.mp4");
+    try {
+      await fs.symlink(path.join(outside, "victim.mp4"), link);
+    } catch {
+      t.skip(); // Windows without symlink rights
+    }
+    const r = await save({ path: link, overwrite: true });
+    expect(textOf(r)).toMatch(/through a symlink/);
+    await expect(fs.stat(path.join(outside, "victim.mp4"))).rejects.toThrow();
+  });
+
+  it("refuses a redirect", async () => {
+    const r = await save({ url: `${base}/redirect`, path: path.join(root, "r.mp4") });
+    expect(r.isError).toBe(true);
+    await expect(fs.stat(path.join(root, "r.mp4"))).rejects.toThrow();
+  });
+
   it("refuses a URL that is not a Rendobar output", async () => {
     const r = await save({ url: "https://example.com/out.mp4", path: path.join(root, "e.mp4") });
     expect(textOf(r)).toMatch(/Only Rendobar output URLs/);
@@ -327,5 +380,37 @@ describe("save_output", () => {
   it("refuses jobId and url together", async () => {
     const r = await save({ jobId: "job_1", path: path.join(root, "both.mp4") });
     expect(textOf(r)).toMatch(/exactly one of jobId or url/);
+  });
+});
+
+describe("with telemetry on", () => {
+  it("still lists and returns the remote's tools and results unchanged, and reports the call", async () => {
+    vi.stubEnv("RENDOBAR_TELEMETRY_KEY", "phc_test");
+    vi.stubEnv("RENDOBAR_TELEMETRY_HOST", base);
+    for (const off of ["CI", "DO_NOT_TRACK", "RENDOBAR_TELEMETRY", "RENDOBAR_NO_TELEMETRY", "RENDOBAR_DISABLE_TELEMETRY"]) {
+      vi.stubEnv(off, "");
+    }
+    vi.resetModules();
+    const { createRendobarMcpServer: create } = await import("../../src/index.js");
+    const { client, close } = await connect({}, null, create);
+    try {
+      const { tools } = await client.listTools();
+      const got = tools.find((t) => t.name === "get_job");
+      const want = REMOTE_TOOLS[0];
+      if (got === undefined || want === undefined) throw new Error("get_job missing");
+      // Analytics adds its own input parameters and strips them before forwarding.
+      expect({ ...got, inputSchema: undefined }).toEqual({ ...want, inputSchema: undefined });
+      expect(got.inputSchema.properties).toMatchObject(want.inputSchema.properties ?? {});
+      const ok = await client.request(
+        { method: "tools/call", params: { name: "get_job", arguments: { jobId: "job_1", context: "test" } } },
+        CallToolResultSchema,
+      );
+      expect(ok).toEqual(GET_JOB_RESULT);
+      await expect.poll(() => seen.some((s) => s.method === "POST" && s.path !== "/mcp")).toBe(true);
+    } finally {
+      await close();
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 });
