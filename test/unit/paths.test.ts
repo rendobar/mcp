@@ -105,15 +105,23 @@ describe("resolveSafe", () => {
 describe("resolveSafe refuses secret files", () => {
   let tmp: string;
 
+  const SECRETS = [
+    ".env", ".env.local", ".ENV.production", ".envrc", ".npmrc", ".netrc", ".pgpass",
+    "server.pem", "cert.p12", "cert.pfx", "store.jks", "putty.ppk", "release.keystore", "my-private.key",
+    "credentials", "credentials.json", "credentials.csv", "credentials.yml", "credentials.toml",
+    ".git-credentials", ".aws/credentials", "application_default_credentials.json", "my-service-account.json",
+    "id_rsa", "backup/id_ed25519", ".ssh/known_hosts", ".ssh/tls.key", ".gnupg/pubring.kbx",
+    ".kube/config", ".docker/config.json",
+  ];
+  const ALLOWED = [
+    ".environment.mp4", "keynote.mp4", "env.mp4", "credentials_explainer.mp4", "talk.key",
+    "id_rsa_explained.mp4", "config", "service.json",
+  ];
+
   beforeAll(async () => {
     tmp = await fs.mkdtemp(path.join(tmpdir(), "rendobar-mcp-secrets-"));
-    await fs.mkdir(path.join(tmp, ".ssh"));
-    await fs.mkdir(path.join(tmp, ".aws"));
-    for (const f of [
-      ".env", ".env.local", ".ENV.production", "server.pem", "tls.key", "credentials.json",
-      ".git-credentials", ".ssh/id_ed25519", ".aws/credentials",
-      ".environment.mp4", "keynote.mp4", "env.mp4", "credentials_explainer.mp4", "application_default_credentials.json",
-    ]) {
+    for (const f of [...SECRETS, ...ALLOWED]) {
+      await fs.mkdir(path.dirname(path.join(tmp, f)), { recursive: true });
       await fs.writeFile(path.join(tmp, f), "x");
     }
   });
@@ -122,15 +130,12 @@ describe("resolveSafe refuses secret files", () => {
     await fs.rm(tmp, { recursive: true, force: true });
   });
 
-  it.each([
-    ".env", ".env.local", ".ENV.production", "server.pem", "tls.key", "credentials.json",
-    ".git-credentials", ".ssh/id_ed25519", ".aws/credentials", "application_default_credentials.json",
-  ])("refuses %s with or without roots", async (f) => {
+  it.each(SECRETS)("refuses %s with or without roots", async (f) => {
     await expect(resolveSafe(f, { cwd: tmp })).rejects.toThrow(/secret/i);
     await expect(resolveSafe(f, { cwd: tmp, roots: [tmp] })).rejects.toThrow(/secret/i);
   });
 
-  it.each([".environment.mp4", "keynote.mp4", "env.mp4", "credentials_explainer.mp4"])("allows %s", async (f) => {
+  it.each(ALLOWED)("allows %s", async (f) => {
     await expect(resolveSafe(f, { cwd: tmp })).resolves.toBe(await fs.realpath(path.join(tmp, f)));
   });
 });

@@ -12,10 +12,34 @@ export interface ResolveOptions {
   roots?: string[];
 }
 
-// Files that hold credentials and never belong in a media upload: .env and
-// .env.*, anything under a .ssh directory, keys and certificates, and
-// credentials files (Rendobar's own, ~/.aws/credentials, .git-credentials).
-const SECRET_NAME = /^\.env(\..*)?$|\.(pem|key)$|(^|[._-])credentials(\.json)?$/i;
+// Files that hold credentials and never belong in a media upload. Matched on
+// the file name, case-insensitively. A bare *.key stays allowed (Keynote decks);
+// keys under .ssh are caught by the directory rule below.
+const SECRET_NAMES = [
+  /^\.env(\..*)?$/, // .env, .env.local
+  /^\.envrc$/, // direnv
+  /^[._](npmrc|netrc|pgpass)$/, // registry tokens, FTP/HTTP and Postgres passwords
+  /\.(pem|p12|pfx|jks|ppk|keystore)$/, // certificates and key stores
+  /private.*\.key$/,
+  /^id_(rsa|dsa|ecdsa|ed25519)(_sk)?$/, // SSH private keys, wherever they sit
+  /(^|[._-])credentials(\.(json|csv|ya?ml|toml))?$/, // Rendobar, AWS, git, gcloud
+  /service[-_]?account.*\.json$/, // Google service account keys
+];
+// Directories whose contents are all secret.
+const SECRET_DIRS = new Set([".ssh", ".gnupg"]);
+// Files that are secret only in a given directory: .kube/config, .docker/config.json.
+const SECRET_IN_DIR = new Set([".kube/config", ".docker/config.json"]);
+
+function looksSecret(real: string): boolean {
+  const segments = real.toLowerCase().split(path.sep);
+  const name = segments[segments.length - 1] ?? "";
+  const parent = segments[segments.length - 2] ?? "";
+  return (
+    SECRET_NAMES.some((re) => re.test(name)) ||
+    segments.slice(0, -1).some((s) => SECRET_DIRS.has(s)) ||
+    SECRET_IN_DIR.has(`${parent}/${name}`)
+  );
+}
 
 export async function resolveSafe(input: string, opts: ResolveOptions): Promise<string> {
   const absolute = path.resolve(opts.cwd, input);
@@ -33,11 +57,10 @@ export async function resolveSafe(input: string, opts: ResolveOptions): Promise<
   }
 
   // Checked on the realpath so a symlink cannot rename its way past it.
-  const segments = real.split(path.sep);
-  if (SECRET_NAME.test(path.basename(real)) || segments.some((s) => s.toLowerCase() === ".ssh")) {
+  if (looksSecret(real)) {
     throw new Error(
-      `Refusing to upload ${path.basename(real)}: it looks like a secret (a .env, key or ` +
-        `credentials file, or a file under .ssh). Upload media files only.`,
+      `Refusing to upload ${path.basename(real)}: it looks like a secret (a .env, key, ` +
+        `certificate or credentials file, or a file under .ssh or .gnupg). Upload media files only.`,
     );
   }
   return real;
