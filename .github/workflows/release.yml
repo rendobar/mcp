@@ -61,11 +61,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
-      - name: Build (inject PostHog token via tsup define)
-        run: pnpm build
-        env:
-          # Public PostHog project token for MCP analytics (repo variable).
-          RB_POSTHOG_KEY: ${{ vars.RB_POSTHOG_KEY }}
+      - run: pnpm build
 
       - name: Publish to npm via OIDC trusted publisher
         env:

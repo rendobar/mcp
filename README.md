@@ -229,7 +229,7 @@ claude mcp add rendobar -s user --env RENDOBAR_API_KEY=rb_... -- npx -y @rendoba
 }
 ```
 
-**Claude Desktop**, the same block in `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows). Restart Claude Desktop afterwards. Claude Desktop has no Linux build; on Linux use Cursor, Claude Code, Zed, VS Code or Cline.
+**Claude Desktop**, the same block in `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows). Restart Claude Desktop afterwards. Claude Desktop has no Linux build, so on Linux use Cursor, Claude Code, Zed, VS Code or Cline.
 
 <details>
 <summary><strong>Windsurf, Cline, Zed, VS Code, Continue</strong></summary>
