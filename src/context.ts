@@ -18,18 +18,26 @@ export interface RendobarContext {
 }
 
 export function createContext(config: ResolvedConfig, logger: Logger): RendobarContext {
-  const sdk =
-    config.apiKey === null
-      ? null
-      : createClient({
-          apiKey: config.apiKey,
-          baseUrl: config.apiBase,
-          // Without this the SDK labels every call "sdk", so traffic from this
-          // server was indistinguishable from somebody using the SDK directly
-          // and never showed up as MCP in usage or in a bug report.
-          client: `mcp/${VERSION}`,
-        });
-  return { logger, sdk, config, cachedMaxFileSize: null };
+  return { logger, sdk: createSdk(config), config, cachedMaxFileSize: null };
+}
+
+/** An authed client from the API key, else the `rb login` OAuth token, else null. */
+export function createSdk(config: ResolvedConfig): RendobarClient | null {
+  const auth =
+    config.apiKey !== null
+      ? { apiKey: config.apiKey }
+      : config.oauth
+        ? { accessToken: config.oauth.accessToken }
+        : null;
+  if (auth === null) return null;
+  return createClient({
+    ...auth,
+    baseUrl: config.apiBase,
+    // Without this the SDK labels every call "sdk", so traffic from this
+    // server was indistinguishable from somebody using the SDK directly
+    // and never showed up as MCP in usage or in a bug report.
+    client: `mcp/${VERSION}`,
+  });
 }
 
 /**

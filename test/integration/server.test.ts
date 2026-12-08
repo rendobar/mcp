@@ -5,6 +5,9 @@ import { http, HttpResponse } from "msw";
 import { setupServer as setupMsw } from "msw/node";
 import { createRendobarMcpServer } from "../../src/index.js";
 import { createLogger } from "../../src/logger.js";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { tmpdir } from "node:os";
 
 const API_BASE = "https://api.rendobar.test";
 
@@ -201,6 +204,74 @@ describe("MCP server integration", () => {
     expect(sentInputs).toEqual(inputs);
     await client.close();
     await cleanup();
+  });
+});
+
+describe("MCP server with rb login OAuth credentials", () => {
+  it("sends the OAuth access token as a Bearer token", async () => {
+    let auth: string | null = null;
+    msw.use(
+      http.get(`${API_BASE}/billing/state`, ({ request }) => {
+        auth = request.headers.get("authorization");
+        return HttpResponse.json(billingStateResponse);
+      }),
+    );
+    const { server, cleanup } = await createRendobarMcpServer({
+      config: {
+        apiKey: null,
+        oauth: { accessToken: "at_live", refreshToken: "rt_live", expiresAt: Date.now() + 3_600_000, credsPath: "/unused" },
+        apiBase: API_BASE,
+        logLevel: "error",
+      },
+      logger: createLogger({ level: "error" }),
+    });
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverT);
+    const client = new Client({ name: "test", version: "1.0.0" });
+    await client.connect(clientT);
+    const result = await client.callTool({ name: "get_account", arguments: {} });
+    expect(result.isError).toBeFalsy();
+    expect(auth).toBe("Bearer at_live");
+    await client.close();
+    await cleanup();
+  });
+
+  it("refreshes an expired session before the tool call", async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "rendobar-mcp-oauth-int-"));
+    const credsPath = path.join(dir, "credentials.json");
+    await fs.writeFile(credsPath, JSON.stringify({ type: "oauth", accessToken: "at_old", refreshToken: "rt_old", expiresAt: 1 }));
+    let auth: string | null = null;
+    msw.use(
+      http.post(`${API_BASE}/auth/oauth2/token`, () =>
+        HttpResponse.json({ access_token: "at_new", refresh_token: "rt_new", expires_in: 3600 }),
+      ),
+      http.get(`${API_BASE}/billing/state`, ({ request }) => {
+        auth = request.headers.get("authorization");
+        return HttpResponse.json(billingStateResponse);
+      }),
+    );
+    const { server, cleanup } = await createRendobarMcpServer({
+      config: {
+        apiKey: null,
+        oauth: { accessToken: "at_old", refreshToken: "rt_old", expiresAt: 1, credsPath },
+        apiBase: API_BASE,
+        logLevel: "error",
+      },
+      logger: createLogger({ level: "error" }),
+    });
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverT);
+    const client = new Client({ name: "test", version: "1.0.0" });
+    await client.connect(clientT);
+    try {
+      const result = await client.callTool({ name: "get_account", arguments: {} });
+      expect(result.isError).toBeFalsy();
+      expect(auth).toBe("Bearer at_new");
+    } finally {
+      await client.close();
+      await cleanup();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

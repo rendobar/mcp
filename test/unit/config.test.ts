@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import { parseConfig, ConfigError } from "../../src/config.js";
+import { parseConfig, ConfigError, defaultCredsPath } from "../../src/config.js";
 
 describe("parseConfig", () => {
   let tmp: string;
@@ -119,5 +119,62 @@ describe("parseConfig", () => {
       credsPath: "/no/such/file",
     });
     expect(cfg.apiKey).toBe("rb_spaced");
+  });
+
+  // `rb login` writes this shape (cli/src/lib/auth.ts saveOAuthCredentials).
+  it("reads OAuth credentials written by rb login", async () => {
+    await fs.writeFile(credsFile, JSON.stringify({
+      type: "oauth",
+      accessToken: "at_123",
+      refreshToken: "rt_456",
+      expiresAt: 1_900_000_000_000,
+      identity: { orgName: "Acme", plan: "pro" },
+    }));
+    const cfg = await parseConfig({ argv: [], env: {}, credsPath: credsFile });
+    expect(cfg.apiKey).toBeNull();
+    expect(cfg.oauth).toEqual({
+      accessToken: "at_123",
+      refreshToken: "rt_456",
+      expiresAt: 1_900_000_000_000,
+      credsPath: credsFile,
+    });
+  });
+
+  it("reads OAuth credentials without a refresh token or expiry", async () => {
+    await fs.writeFile(credsFile, JSON.stringify({ type: "oauth", accessToken: "at_123" }));
+    const cfg = await parseConfig({ argv: [], env: {}, credsPath: credsFile });
+    expect(cfg.oauth).toEqual({ accessToken: "at_123", refreshToken: null, expiresAt: 0, credsPath: credsFile });
+  });
+
+  it("an explicit API key wins over OAuth credentials in the file", async () => {
+    await fs.writeFile(credsFile, JSON.stringify({ type: "oauth", accessToken: "at_123" }));
+    const cfg = await parseConfig({ argv: [], env: { RENDOBAR_API_KEY: "rb_env" }, credsPath: credsFile });
+    expect(cfg.apiKey).toBe("rb_env");
+    expect(cfg.oauth).toBeNull();
+  });
+
+  it("a legacy API key file has no OAuth credentials", async () => {
+    await fs.writeFile(credsFile, JSON.stringify({ apiKey: "rb_filekey" }));
+    const cfg = await parseConfig({ argv: [], env: {}, credsPath: credsFile });
+    expect(cfg.apiKey).toBe("rb_filekey");
+    expect(cfg.oauth).toBeNull();
+  });
+});
+
+// Must find the same file the CLI writes (cli/src/lib/auth.ts getConfigDir).
+describe("defaultCredsPath", () => {
+  it("uses XDG_CONFIG_HOME on Linux and macOS when set", () => {
+    expect(defaultCredsPath({ XDG_CONFIG_HOME: "/xdg" }, "linux", "/home/u"))
+      .toBe(path.join("/xdg", "rendobar", "credentials.json"));
+  });
+
+  it("falls back to ~/.config", () => {
+    expect(defaultCredsPath({}, "darwin", "/home/u"))
+      .toBe(path.join("/home/u", ".config", "rendobar", "credentials.json"));
+  });
+
+  it("uses APPDATA on Windows and ignores XDG_CONFIG_HOME", () => {
+    expect(defaultCredsPath({ APPDATA: "C:/AppData", XDG_CONFIG_HOME: "/xdg" }, "win32", "C:/Users/u"))
+      .toBe(path.join("C:/AppData", "rendobar", "credentials.json"));
   });
 });

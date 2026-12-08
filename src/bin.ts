@@ -1,8 +1,7 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { homedir, platform } from "node:os";
-import path from "node:path";
 import { createLogger } from "./logger.js";
-import { parseConfig, ConfigError, type ResolvedConfig } from "./config.js";
+import { parseConfig, ConfigError, defaultCredsPath, type ResolvedConfig } from "./config.js";
 import { createRendobarMcpServer } from "./server.js";
 import { VERSION } from "./version.js";
 
@@ -22,21 +21,14 @@ Options:
 Auth resolution (first match wins):
   1. --api-key=<key>
   2. RENDOBAR_API_KEY environment variable
-  3. credentials file (~/.config/rendobar/credentials.json on Unix,
-                      %APPDATA%\\rendobar\\credentials.json on Windows)
+  3. credentials file written by 'rb login' (API key or OAuth session):
+     $XDG_CONFIG_HOME/rendobar/credentials.json on Unix (default ~/.config),
+     %APPDATA%\\rendobar\\credentials.json on Windows
 
 Get an API key: https://app.rendobar.com/settings/api-keys
 Docs: https://rendobar.com/docs/mcp/
 Issues: https://github.com/rendobar/mcp/issues
 `;
-
-function getCredsPath(): string {
-  if (platform() === "win32") {
-    const appData = process.env.APPDATA ?? path.join(homedir(), "AppData", "Roaming");
-    return path.join(appData, "rendobar", "credentials.json");
-  }
-  return path.join(homedir(), ".config", "rendobar", "credentials.json");
-}
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
@@ -66,7 +58,7 @@ async function main(): Promise<void> {
     config = await parseConfig({
       argv,
       env: process.env,
-      credsPath: getCredsPath(),
+      credsPath: defaultCredsPath(process.env, platform(), homedir()),
     });
   } catch (e) {
     if (e instanceof ConfigError) {
@@ -100,7 +92,7 @@ async function main(): Promise<void> {
 
   // Booting without a key is allowed (so hosts can list tools before auth is
   // configured); warn on stderr so an interactive user notices the misconfig.
-  if (config.apiKey === null) {
+  if (config.apiKey === null && !config.oauth) {
     logger.warn({
       msg: "no_api_key",
       detail:

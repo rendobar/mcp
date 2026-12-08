@@ -2,6 +2,7 @@ import type { z, ZodRawShape } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { withErrorMapping } from "../errors.js";
+import { ensureFreshOAuth } from "../oauth.js";
 import type { RendobarContext } from "../context.js";
 
 /**
@@ -85,11 +86,12 @@ export function registerToolDef<I extends ZodRawShape, O extends ZodRawShape>(
   }
 
   const handler = async (args: unknown, extra: ToolExtra): Promise<CallToolResult> => {
-    const wrapped = withErrorMapping(ctx, tool.name, () =>
+    const wrapped = withErrorMapping(ctx, tool.name, async () => {
+      await ensureFreshOAuth(ctx);
       // SDK validates `args` against our Zod inputSchema before invoking the handler,
       // so this cast only narrows the already-validated shape from `unknown`.
-      tool.execute(args as z.infer<z.ZodObject<I>>, ctx, extra),
-    );
+      return tool.execute(args as z.infer<z.ZodObject<I>>, ctx, extra);
+    });
     return wrapped();
   };
 

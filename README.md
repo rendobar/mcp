@@ -331,7 +331,7 @@ Three sources, first match wins:
 
 1. `--api-key=<key>` flag
 2. `RENDOBAR_API_KEY` environment variable
-3. `~/.config/rendobar/credentials.json` on Unix, `%APPDATA%\rendobar\credentials.json` on Windows, written by `rb login` (Rendobar CLI 1.1+)
+3. `$XDG_CONFIG_HOME/rendobar/credentials.json` on Unix (default `~/.config`), `%APPDATA%\rendobar\credentials.json` on Windows, written by `rb login` (Rendobar CLI 1.1+). It holds an API key or a browser-login session. The server refreshes an expiring session and saves it back to the same file.
 
 Installed as a `.mcpb` extension, the key goes in the extension's own settings field and none of the three above apply.
 

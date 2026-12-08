@@ -1,4 +1,6 @@
 import { promises as fs } from "node:fs";
+import path from "node:path";
+import { z } from "zod";
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -17,6 +19,11 @@ export interface ResolvedConfig {
    * context.ts.
    */
   apiKey: string | null;
+  /**
+   * OAuth credentials from `rb login`, used only when no API key is set.
+   * Optional so callers that build a config by hand can leave it out.
+   */
+  oauth?: OAuthSession | null;
   apiBase: string;
   logLevel: "debug" | "info" | "warn" | "error";
 }
@@ -27,9 +34,59 @@ export interface ParseConfigOptions {
   credsPath: string;
 }
 
-interface CredsFile {
-  apiKey?: string;
-  apiBase?: string;
+/** An `rb login` session, plus the file it came from so a refresh can be saved back. */
+export interface OAuthSession {
+  accessToken: string;
+  refreshToken: string | null;
+  /** Epoch ms. 0 when the file has none, which reads as expired. */
+  expiresAt: number;
+  credsPath: string;
+}
+
+// Written by the CLI: { apiKey } from `rb login --api-key`, or
+// { type: "oauth", accessToken, refreshToken?, expiresAt } from browser login
+// (cli/src/lib/auth.ts). Unknown keys such as `identity` are ignored.
+const credsFileSchema = z.object({
+  apiKey: z.string().optional(),
+  apiBase: z.string().optional(),
+  type: z.string().optional(),
+  accessToken: z.string().optional(),
+  refreshToken: z.string().optional(),
+  expiresAt: z.number().optional(),
+});
+type CredsFile = z.infer<typeof credsFileSchema>;
+
+/** Reads the CLI credentials file. Missing or unparseable reads as empty. */
+export async function readCredsFile(credsPath: string): Promise<CredsFile> {
+  try {
+    const parsed = credsFileSchema.safeParse(JSON.parse(await fs.readFile(credsPath, "utf8")));
+    return parsed.success ? parsed.data : {};
+  } catch {
+    return {};
+  }
+}
+
+export function oauthFromCreds(creds: CredsFile, credsPath: string): OAuthSession | null {
+  if (creds.type !== "oauth" || creds.accessToken === undefined) return null;
+  return {
+    accessToken: creds.accessToken,
+    refreshToken: creds.refreshToken ?? null,
+    expiresAt: creds.expiresAt ?? 0,
+    credsPath,
+  };
+}
+
+/** Same location the CLI writes to (cli/src/lib/auth.ts getConfigDir). */
+export function defaultCredsPath(
+  env: Record<string, string | undefined>,
+  platformName: NodeJS.Platform,
+  home: string,
+): string {
+  const dir =
+    platformName === "win32"
+      ? (env.APPDATA ?? path.join(home, "AppData", "Roaming"))
+      : (env.XDG_CONFIG_HOME ?? path.join(home, ".config"));
+  return path.join(dir, "rendobar", "credentials.json");
 }
 
 const DEFAULT_API_BASE = "https://api.rendobar.com";
@@ -39,16 +96,7 @@ export async function parseConfig(opts: ParseConfigOptions): Promise<ResolvedCon
   const flagKey = parseFlag(opts.argv, "--api-key");
   const flagBase = parseFlag(opts.argv, "--api-base");
 
-  let fileCreds: CredsFile = {};
-  try {
-    const raw = await fs.readFile(opts.credsPath, "utf8");
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed !== null && typeof parsed === "object") {
-      fileCreds = parsed as CredsFile;
-    }
-  } catch {
-    // file missing or unparseable — silent fallback
-  }
+  const fileCreds = await readCredsFile(opts.credsPath);
 
   const rawKey = flagKey ?? opts.env.RENDOBAR_API_KEY ?? fileCreds.apiKey;
   const apiBase = flagBase ?? fileCreds.apiBase ?? DEFAULT_API_BASE;
@@ -72,6 +120,7 @@ export async function parseConfig(opts: ParseConfigOptions): Promise<ResolvedCon
 
   return {
     apiKey,
+    oauth: apiKey === null ? oauthFromCreds(fileCreds, opts.credsPath) : null,
     apiBase,
     logLevel: logLevelRaw as ResolvedConfig["logLevel"],
   };
