@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createContext } from "./context.js";
 import { SERVER_INSTRUCTIONS } from "./instructions.js";
@@ -28,6 +29,14 @@ export async function createRendobarMcpServer(opts: CreateServerOptions): Promis
       instructions: SERVER_INSTRUCTIONS,
     },
   );
+
+  // Asked per call: the client can change its roots during a session. A failed
+  // roots/list throws, so upload_file fails closed instead of going unrestricted.
+  ctx.listRoots = async () => {
+    if (!server.server.getClientCapabilities()?.roots) return null;
+    const { roots } = await server.server.listRoots();
+    return roots.filter((r) => r.uri.startsWith("file://")).map((r) => fileURLToPath(r.uri));
+  };
 
   registerTools(server, ctx);
 

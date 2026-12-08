@@ -285,7 +285,7 @@ Runs on **macOS, Linux and Windows**. Every release is tested on all three in CI
 
 | Tool | Purpose |
 |---|---|
-| `upload_file` | Upload a local file. Returns a URL to use in `submit_job`. |
+| `upload_file` | Upload a local file. Returns a URL to use in `submit_job`. Limited to the client's MCP roots when it shares any, and refuses secret files (`.env`, keys, credentials, `.ssh`). |
 | `list_job_types` | Every active job type, read live. Call this first. |
 | `submit_job` | Submit a job of any type. |
 | `get_job` | Status and result. Pass `wait: true` to long-poll for ~50s. |

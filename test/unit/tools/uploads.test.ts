@@ -155,4 +155,28 @@ describe("upload_file", () => {
     if (!(blob instanceof Blob)) throw new Error("openAsBlob did not return a Blob");
     expect(await blob.text()).toBe("hello world");
   });
+
+  it("uploads a file inside the client's MCP roots", async () => {
+    const create = vi.fn(async () => ({ url: "https://x" }));
+    const sdk = { uploads: { create }, billing: { state: vi.fn(async () => billingState(999_999_999)) } };
+    const c = ctx({ sdk: sdk as never, listRoots: async () => [tmp] });
+    const tool = uploadTools().find((t) => t.name === "upload_file");
+    await tool!.execute({ path: small }, c, { signal: new AbortController().signal } as never);
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a file outside the client's MCP roots", async () => {
+    const create = vi.fn();
+    const other = await fs.mkdtemp(path.join(tmpdir(), "rendobar-mcp-other-"));
+    try {
+      const c = ctx({ sdk: { uploads: { create } } as never, listRoots: async () => [other] });
+      const tool = uploadTools().find((t) => t.name === "upload_file");
+      await expect(
+        tool!.execute({ path: small }, c, { signal: new AbortController().signal } as never),
+      ).rejects.toThrow(/outside the allowed MCP roots/);
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(other, { recursive: true, force: true });
+    }
+  });
 });

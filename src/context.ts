@@ -15,6 +15,11 @@ export interface RendobarContext {
   config: ResolvedConfig;
   /** Cached value populated lazily on first need. Plan limits don't change mid-session. */
   cachedMaxFileSize: number | null;
+  /**
+   * The client's MCP roots as local paths, or null when the client declares no
+   * roots capability. Set by the server once it exists; absent in unit tests.
+   */
+  listRoots?: () => Promise<string[] | null>;
 }
 
 export function createContext(config: ResolvedConfig, logger: Logger): RendobarContext {

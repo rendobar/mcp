@@ -67,4 +67,42 @@ describe("resolveSafe", () => {
   it("rejects nonexistent files", async () => {
     await expect(resolveSafe("does-not-exist.mp4", { cwd: tmp })).rejects.toThrow();
   });
+
+  // A client that declares roots but lists none has allowed no directory.
+  it("rejects every path when the client lists no roots", async () => {
+    await expect(resolveSafe(target, { cwd: tmp, roots: [] })).rejects.toThrow(/outside.*roots/i);
+  });
+});
+
+describe("resolveSafe refuses secret files", () => {
+  let tmp: string;
+
+  beforeAll(async () => {
+    tmp = await fs.mkdtemp(path.join(tmpdir(), "rendobar-mcp-secrets-"));
+    await fs.mkdir(path.join(tmp, ".ssh"));
+    await fs.mkdir(path.join(tmp, ".aws"));
+    for (const f of [
+      ".env", ".env.local", ".ENV.production", "server.pem", "tls.key", "credentials.json",
+      ".git-credentials", ".ssh/id_ed25519", ".aws/credentials",
+      ".environment.mp4", "keynote.mp4", "env.mp4", "credentials_explainer.mp4", "application_default_credentials.json",
+    ]) {
+      await fs.writeFile(path.join(tmp, f), "x");
+    }
+  });
+
+  afterAll(async () => {
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+
+  it.each([
+    ".env", ".env.local", ".ENV.production", "server.pem", "tls.key", "credentials.json",
+    ".git-credentials", ".ssh/id_ed25519", ".aws/credentials", "application_default_credentials.json",
+  ])("refuses %s with or without roots", async (f) => {
+    await expect(resolveSafe(f, { cwd: tmp })).rejects.toThrow(/secret/i);
+    await expect(resolveSafe(f, { cwd: tmp, roots: [tmp] })).rejects.toThrow(/secret/i);
+  });
+
+  it.each([".environment.mp4", "keynote.mp4", "env.mp4", "credentials_explainer.mp4"])("allows %s", async (f) => {
+    await expect(resolveSafe(f, { cwd: tmp })).resolves.toBe(await fs.realpath(path.join(tmp, f)));
+  });
 });

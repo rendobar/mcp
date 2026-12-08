@@ -36,8 +36,10 @@ const uploadFileTool = defineTool({
     openWorldHint: true,
   },
   execute: async (args, ctx, extra) => {
-    // 1. Resolve path safely.
-    const resolved = await resolveSafe(args.path, { cwd: process.cwd() });
+    // 1. Resolve path safely: inside the client's MCP roots when it declares
+    //    any, and never a secret file.
+    const roots = (await ctx.listRoots?.()) ?? undefined;
+    const resolved = await resolveSafe(args.path, { cwd: process.cwd(), roots });
 
     // 2. Check it is a regular file. openAsBlob would also open a directory or a
     //    device by path, so this check has to come first.
