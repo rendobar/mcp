@@ -181,4 +181,47 @@ describe("ensureFreshOAuth", () => {
     if (content === null) expect(await fs.readdir(tmp)).toEqual([]);
     else expect(await fs.readFile(credsPath, "utf8")).toBe(content);
   });
+
+  // Two servers (or a server and the CLI) sharing one rotated refresh token:
+  // only the first refresh succeeds, the second must pick up its result.
+  it("makes one refresh across processes sharing the credentials file", async () => {
+    const a = await contextWith({ accessToken: "at_old", refreshToken: "rt_old", expiresAt: Date.now() - 1 });
+    const b = createContext({ ...a.config, oauth: a.config.oauth }, fakeLogger());
+    let used = false;
+    const fetchMock = vi.fn(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+      if (used) return Response.json({ error: "invalid_grant" }, { status: 400 });
+      used = true;
+      return Response.json({ access_token: "at_new", refresh_token: "rt_new", expires_in: 3600 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await Promise.all([ensureFreshOAuth(a), ensureFreshOAuth(b)]);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(a.config.oauth?.accessToken).toBe("at_new");
+    expect(b.config.oauth?.accessToken).toBe("at_new");
+    expect(await fs.readdir(tmp)).toEqual(["credentials.json"]);
+  });
+
+  it("uses the file's token when a refresh is rejected because the CLI refreshed first", async () => {
+    const ctx = await contextWith({ accessToken: "at_old", refreshToken: "rt_old", expiresAt: Date.now() - 1 });
+    const fresh = Date.now() + HOUR;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      await fs.writeFile(credsPath, JSON.stringify({ type: "oauth", accessToken: "at_cli", refreshToken: "rt_cli", expiresAt: fresh }));
+      return Response.json({ error: "invalid_grant" }, { status: 400 });
+    }));
+    await ensureFreshOAuth(ctx);
+    expect(ctx.config.oauth?.accessToken).toBe("at_cli");
+  });
+
+  it("takes over a stale lock left by a crashed process", async () => {
+    const ctx = await contextWith({ accessToken: "at_old", refreshToken: "rt_old", expiresAt: Date.now() - 1 });
+    const lock = `${credsPath}.lock`;
+    await fs.writeFile(lock, "");
+    const old = new Date(Date.now() - 120_000);
+    await fs.utimes(lock, old, old);
+    stubTokenEndpoint(Response.json({ access_token: "at_new", expires_in: 3600 }));
+    await ensureFreshOAuth(ctx);
+    expect(ctx.config.oauth?.accessToken).toBe("at_new");
+    expect(await fs.readdir(tmp)).toEqual(["credentials.json"]);
+  });
 });

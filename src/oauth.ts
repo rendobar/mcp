@@ -9,6 +9,10 @@ import { createSdk, type RendobarContext } from "./context.js";
 // and access tokens last about one, so this runs before every tool call.
 const CLI_CLIENT_ID = "rendobar-cli";
 const REFRESH_BUFFER_MS = 60_000;
+// A lock older than this was left by a crashed process. A refresh takes well
+// under it, so a live holder is never broken.
+const LOCK_STALE_MS = 30_000;
+const LOCK_WAIT_MS = 15_000;
 const SESSION_EXPIRED =
   "Your Rendobar login has expired. Run 'rb login' to sign in again, then retry.";
 
@@ -36,6 +40,15 @@ export async function ensureFreshOAuth(ctx: RendobarContext): Promise<void> {
 }
 
 async function refresh(ctx: RendobarContext, session: OAuthSession): Promise<void> {
+  const unlock = await lock(session.credsPath);
+  try {
+    await refreshLocked(ctx, session);
+  } finally {
+    await unlock();
+  }
+}
+
+async function refreshLocked(ctx: RendobarContext, session: OAuthSession): Promise<void> {
   // The file is the source of truth. The CLI may have refreshed since this
   // server started, and its token wins over our older one. If the file is gone
   // or holds an API key now (rb logout, rb login --api-key), the user ended
@@ -54,8 +67,13 @@ async function refresh(ctx: RendobarContext, session: OAuthSession): Promise<voi
       client_id: CLI_CLIENT_ID,
     }),
   });
-  // Unlike the CLI, never delete the credentials file: it belongs to the CLI.
-  if (!res.ok) throw new ConfigError(SESSION_EXPIRED);
+  if (!res.ok) {
+    // The CLI takes no lock, so it may have used the same refresh token first.
+    // Its result is in the file. Unlike the CLI, never delete the file.
+    const latest = oauthFromCreds(await readCredsFile(session.credsPath), session.credsPath);
+    if (latest !== null && isFresh(latest)) return use(ctx, latest);
+    throw new ConfigError(SESSION_EXPIRED);
+  }
   const token = tokenResponseSchema.safeParse(await res.json());
   if (!token.success) throw new ConfigError(SESSION_EXPIRED);
 
@@ -107,5 +125,32 @@ async function save(session: OAuthSession): Promise<void> {
   } catch (e) {
     await fs.rm(tmp, { force: true });
     throw e;
+  }
+}
+
+/**
+ * Cross-process lock beside the credentials file, so two servers sharing one
+ * login do not both spend the same rotating refresh token. Best effort: where
+ * the lock cannot be created at all (read-only directory) the refresh runs
+ * without it, and the re-read on rejection covers the race.
+ */
+async function lock(credsPath: string): Promise<() => Promise<void>> {
+  const lockPath = `${credsPath}.lock`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      await (await fs.open(lockPath, "wx")).close();
+      return () => fs.rm(lockPath, { force: true });
+    } catch (e) {
+      if (!(e instanceof Error && "code" in e && e.code === "EEXIST")) return async () => {};
+    }
+    const age = await fs.stat(lockPath).then((st) => Date.now() - st.mtimeMs, () => 0);
+    if (age > LOCK_STALE_MS) {
+      await fs.rm(lockPath, { force: true });
+    } else if (Date.now() > deadline) {
+      throw new ConfigError("Another process is refreshing your Rendobar login. Retry in a moment.");
+    } else {
+      await new Promise((r) => setTimeout(r, 50));
+    }
   }
 }
