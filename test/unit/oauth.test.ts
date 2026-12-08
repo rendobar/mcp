@@ -167,4 +167,18 @@ describe("ensureFreshOAuth", () => {
     await ensureFreshOAuth(ctx);
     expect((await fs.stat(credsPath)).mode & 0o777).toBe(0o600);
   });
+
+  it.each([
+    ["rb login --api-key replaced it", JSON.stringify({ apiKey: "rb_new" })],
+    ["rb logout deleted it", null],
+  ])("stops and writes nothing when %s", async (_case, content) => {
+    const ctx = await contextWith({ accessToken: "at_old", refreshToken: "rt_old", expiresAt: Date.now() - 1 });
+    if (content === null) await fs.rm(credsPath);
+    else await fs.writeFile(credsPath, content);
+    const fetchMock = stubTokenEndpoint(Response.json({ access_token: "at_new", expires_in: 3600 }));
+    await expect(ensureFreshOAuth(ctx)).rejects.toThrow(/rb login/);
+    expect(fetchMock).not.toHaveBeenCalled();
+    if (content === null) expect(await fs.readdir(tmp)).toEqual([]);
+    else expect(await fs.readFile(credsPath, "utf8")).toBe(content);
+  });
 });

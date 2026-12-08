@@ -36,10 +36,12 @@ export async function ensureFreshOAuth(ctx: RendobarContext): Promise<void> {
 }
 
 async function refresh(ctx: RendobarContext, session: OAuthSession): Promise<void> {
-  // The CLI may have refreshed since this server started. Its token wins, and
-  // refreshing with our older refresh token could fail after rotation.
-  const onDisk = oauthFromCreds(await readCredsFile(session.credsPath), session.credsPath);
-  const current = onDisk ?? session;
+  // The file is the source of truth. The CLI may have refreshed since this
+  // server started, and its token wins over our older one. If the file is gone
+  // or holds an API key now (rb logout, rb login --api-key), the user ended
+  // this session: stop, and never write OAuth back over their choice.
+  const current = oauthFromCreds(await readCredsFile(session.credsPath), session.credsPath);
+  if (current === null) throw new ConfigError(SESSION_EXPIRED);
   if (isFresh(current)) return use(ctx, current);
   if (current.refreshToken === null) throw new ConfigError(SESSION_EXPIRED);
 
