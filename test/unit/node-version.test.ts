@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { isSupportedNode } from "../../src/node-version.js";
+import { readFileSync } from "node:fs";
+import { isSupportedNode, NODE_RANGE } from "../../src/node-version.js";
 
 // Must match package.json engines, which follows posthog-node and @posthog/mcp:
 // ^20.20.0 || >=22.22.0.
@@ -13,4 +14,9 @@ describe("isSupportedNode", () => {
     "rejects %s",
     (v) => expect(isSupportedNode(v)).toBe(false),
   );
+});
+
+it("NODE_RANGE matches package.json engines.node", () => {
+  const pkg: unknown = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+  expect(pkg).toMatchObject({ engines: { node: NODE_RANGE } });
 });

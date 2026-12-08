@@ -279,7 +279,7 @@ env:
 ```
 </details>
 
-Runs on **macOS, Linux and Windows**. Every release is tested on all three in CI. There are no native dependencies, so architecture does not matter: x64 and arm64 both work. Needs Node 20.20 or later on the 20 line, or 22.22 or later (Node 21 is not supported), and the server checks at startup and exits with a clear message on older versions.
+Runs on **macOS, Linux and Windows**. Every release is tested on all three in CI. There are no native dependencies, so architecture does not matter: x64 and arm64 both work. Supported on Node 20.20 or later on the 20 line, or 22.22 or later. Older Node 20, 21 and 22 releases start with a warning on stderr; below Node 20 the server exits with a clear message.
 
 ## Tools
 

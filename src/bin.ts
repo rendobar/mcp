@@ -45,12 +45,20 @@ async function main(): Promise<void> {
     process.exit(0);
   }
 
-  // Node version check BEFORE wiring the transport.
-  if (!isSupportedNode(process.versions.node)) {
-    process.stderr.write(
-      `@rendobar/mcp requires Node.js ${NODE_RANGE}. Found: ${process.versions.node}\n`,
-    );
+  // Node version check BEFORE wiring the transport. Below 20 nothing works, so
+  // exit. Inside 20+ but outside the dependencies' declared range (20.10 to
+  // 20.19, 21, 22.0 to 22.21) the server has run fine so far, so warn only:
+  // refusing to start there would break existing installs in a patch release.
+  const nodeVersion = process.versions.node;
+  if (parseInt(nodeVersion, 10) < 20) {
+    process.stderr.write(`@rendobar/mcp requires Node.js ${NODE_RANGE}. Found: ${nodeVersion}\n`);
     process.exit(1);
+  }
+  if (!isSupportedNode(nodeVersion)) {
+    process.stderr.write(
+      `Warning: @rendobar/mcp supports Node.js ${NODE_RANGE}. Found: ${nodeVersion}. ` +
+        `Continuing, but upgrade Node if something fails.\n`,
+    );
   }
 
   // Parse config FIRST (before logger init — logger needs logLevel from config).
