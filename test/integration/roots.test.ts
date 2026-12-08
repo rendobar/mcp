@@ -54,7 +54,7 @@ describe("upload_file and MCP roots", () => {
     );
     if (roots !== null) {
       client.setRequestHandler(ListRootsRequestSchema, () => ({
-        roots: roots.map((r) => ({ uri: pathToFileURL(r).href })),
+        roots: roots.map((r) => ({ uri: r.startsWith("file:") ? r : pathToFileURL(r).href })),
       }));
     }
     await client.connect(clientT);
@@ -89,5 +89,10 @@ describe("upload_file and MCP roots", () => {
 
   it("keeps uploads open when the client declares no roots", async () => {
     expect(await upload(null, path.join(outside, "clip.mp4"))).toMatch(/exceeds plan limit/);
+  });
+
+  // An encoded slash makes fileURLToPath throw on every platform.
+  it("skips a root it cannot turn into a local path instead of failing every upload", async () => {
+    expect(await upload(["file:///bad%2Froot", allowed], path.join(allowed, "inside.mp4"))).toMatch(/exceeds plan limit/);
   });
 });

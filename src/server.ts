@@ -35,7 +35,15 @@ export async function createRendobarMcpServer(opts: CreateServerOptions): Promis
   ctx.listRoots = async () => {
     if (!server.server.getClientCapabilities()?.roots) return null;
     const { roots } = await server.server.listRoots();
-    return roots.filter((r) => r.uri.startsWith("file://")).map((r) => fileURLToPath(r.uri));
+    // A root that is not a usable local path (another scheme, a remote host,
+    // an encoded slash) is skipped. It cannot contain a local file anyway.
+    return roots.flatMap((r) => {
+      try {
+        return [fileURLToPath(r.uri)];
+      } catch {
+        return [];
+      }
+    });
   };
 
   registerTools(server, ctx);
