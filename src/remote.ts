@@ -44,6 +44,11 @@ export function isTransient(e: unknown): boolean {
 const answeredByRemote = (e: unknown): e is McpError =>
   e instanceof McpError && e.code !== ErrorCode.RequestTimeout && e.code !== ErrorCode.ConnectionClosed;
 
+// Only a dead connection is dropped. A cancel or timeout is McpError(RequestTimeout)
+// and leaves the connection, and every other call on it, alone.
+const connectionLost = (e: unknown): boolean =>
+  e instanceof McpError ? e.code === ErrorCode.ConnectionClosed : !(e instanceof ConfigError);
+
 export function createRemote(ctx: RendobarContext): Remote {
   let client: Promise<Client> | null = null;
   let tools: Tool[] | null = null;
@@ -110,7 +115,7 @@ export function createRemote(ctx: RendobarContext): Remote {
         tools = await fetchTools(await conn);
         return tools;
       } catch (e) {
-        if (!answeredByRemote(e)) drop(conn);
+        if (connectionLost(e)) drop(conn);
         throw e;
       }
     },
@@ -129,7 +134,7 @@ export function createRemote(ctx: RendobarContext): Remote {
           return await forward(conn, params, signal);
         }
       } catch (e) {
-        if (conn !== null && !answeredByRemote(e) && !(e instanceof ConfigError)) drop(conn);
+        if (conn !== null && connectionLost(e)) drop(conn);
         return errorResult(e);
       }
     },
@@ -148,7 +153,11 @@ function errorResult(e: unknown): CallToolResult {
     isError: true,
     content: [{ type: "text", text: JSON.stringify({ error: { code, message, retryable } }) }],
   });
-  if (answeredByRemote(e)) return text("INVALID_REQUEST", e.message, false);
+  if (answeredByRemote(e)) {
+    return e.code === ErrorCode.InternalError
+      ? text("REMOTE_ERROR", e.message, true)
+      : text("INVALID_REQUEST", e.message, false);
+  }
   if (e instanceof ConfigError) return text("UNAUTHORIZED", e.message, false);
   if (!isTransient(e)) {
     return text("UNAUTHORIZED", "Rendobar rejected the credentials. Check the API key, or run 'rb login' again.", false);

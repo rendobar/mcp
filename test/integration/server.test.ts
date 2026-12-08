@@ -75,6 +75,7 @@ function remoteServer(): Server {
   s.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [...REMOTE_TOOLS, SHADOWED] }));
   s.setRequestHandler(CallToolRequestSchema, (req) => {
     if (req.params.name === "boom") throw new McpError(ErrorCode.InvalidParams, "jobId is required");
+    if (req.params.name === "slow") return new Promise((r) => setTimeout(() => r(GET_JOB_RESULT), 300));
     return req.params.name === "get_job" ? GET_JOB_RESULT : FAILED_RESULT;
   });
   return s;
@@ -202,6 +203,19 @@ describe("proxy of the remote MCP server", () => {
     expect(JSON.parse(textOf(rejected))).toMatchObject({
       error: { code: "INVALID_REQUEST", message: expect.stringContaining("jobId is required"), retryable: false },
     });
+    await close();
+  });
+
+  it("keeps the connection for other calls when one call is cancelled", async () => {
+    const { client, close } = await connect();
+    const call = (signal?: AbortSignal) =>
+      client.request({ method: "tools/call", params: { name: "slow", arguments: {} } }, CallToolResultSchema, { signal });
+    const ac = new AbortController();
+    const kept = call();
+    const cancelled = call(ac.signal);
+    setTimeout(() => ac.abort(), 50);
+    await expect(cancelled).rejects.toThrow();
+    expect(await kept).toEqual(GET_JOB_RESULT);
     await close();
   });
 
@@ -347,7 +361,7 @@ describe("save_output", () => {
   });
 
   it("refuses dotfiles, dot-directories and program files", async () => {
-    for (const name of [".bashrc", path.join(".git", "hooks", "pre-commit"), "run.bat", "x.sh"]) {
+    for (const name of [".bashrc", path.join(".git", "hooks", "pre-commit"), "run.bat", "x.sh", "x.bat::$DATA"]) {
       await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
       const r = await save({ path: path.join(root, name) });
       expect(textOf(r)).toMatch(/not dotfiles or programs/);

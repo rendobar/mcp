@@ -127,7 +127,8 @@ export async function resolveSaveTarget(
   }
   // Dotfiles and dot-directories (.git/hooks, .vscode, .bashrc) configure tools.
   const segments = path.relative(root, target).split(path.sep);
-  if (segments.some((s) => s.startsWith(".")) || EXECUTABLE.test(target.toLowerCase())) {
+  // A colon names an NTFS stream on Windows: "x.bat::$DATA" writes x.bat.
+  if (segments.some((s) => s.startsWith(".") || s.includes(":")) || EXECUTABLE.test(target.toLowerCase())) {
     throw new Error(
       `Refusing to write ${path.basename(target)}: save_output writes media and data files, ` +
         `not dotfiles or programs. Pick another name.`,
