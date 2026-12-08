@@ -43,7 +43,7 @@ const uploadFileTool = defineTool({
 
     // 2. Check it is a regular file. openAsBlob would also open a directory or a
     //    device by path, so this check has to come first.
-    const stat = await fs.stat(resolved);
+    const stat = await fs.stat(resolved, { bigint: true });
     if (!stat.isFile()) {
       throw new Error(`Path is not a regular file: ${path.basename(resolved)}`);
     }
@@ -55,6 +55,17 @@ const uploadFileTool = defineTool({
     //    so the size checked below is the size that gets sent.
     const blob = await openAsBlob(resolved);
     const sizeBytes = blob.size;
+
+    // The checks above went by path, and so did openAsBlob. If a path component
+    // was swapped for a symlink or another file in between, the path no longer
+    // resolves to the same file: refuse rather than upload what it points at now.
+    // shortcut: a swap and swap-back inside this window still passes; closing
+    // it needs an fd-backed Blob, which Node does not offer.
+    const realAfter = await fs.realpath(resolved);
+    const after = await fs.stat(realAfter, { bigint: true });
+    if (realAfter !== resolved || after.ino !== stat.ino || after.dev !== stat.dev) {
+      throw new Error(`File changed while it was being opened: ${path.basename(resolved)}. Try again.`);
+    }
 
     // 4. Pre-upload size gate. Lazily fetch the limit if cold.
     const maxFileSize = await ensureCachedMaxFileSize(ctx);

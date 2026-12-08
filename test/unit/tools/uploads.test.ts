@@ -8,8 +8,10 @@ import type { RendobarContext } from "../../../src/context.js";
 // Pass-through spy: the upload must hand the SDK a file-backed Blob from
 // openAsBlob, never a buffer of the whole file (that breaks past 2 GiB).
 const openAsBlob = vi.hoisted(() => vi.fn());
+const realOpenAsBlob = vi.hoisted(() => ({ fn: null as null | typeof import("node:fs").openAsBlob }));
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
+  realOpenAsBlob.fn = real.openAsBlob;
   openAsBlob.mockImplementation(real.openAsBlob);
   return { ...real, openAsBlob };
 });
@@ -154,6 +156,46 @@ describe("upload_file", () => {
     expect(create.mock.calls[0]?.[0]).toBe(blob);
     if (!(blob instanceof Blob)) throw new Error("openAsBlob did not return a Blob");
     expect(await blob.text()).toBe("hello world");
+  });
+
+  // A buffered copy would still read after the file changes. A file-backed Blob
+  // reads from disk at send time and refuses once the file is modified.
+  it("hands the SDK a Blob that reads from disk at send time, not a copy", async () => {
+    const lazy = path.join(tmp, "lazy.bin");
+    await fs.writeFile(lazy, "original");
+    let readAfterChange: unknown = "not attempted";
+    const create = vi.fn(async (file: Blob) => {
+      expect(file.size).toBe(8);
+      await fs.writeFile(lazy, "modified on disk");
+      readAfterChange = await file.text().catch((e: unknown) => e);
+      return { url: "https://x" };
+    });
+    const sdk = { uploads: { create }, billing: { state: vi.fn(async () => billingState(999_999_999)) } };
+    const tool = uploadTools().find((t) => t.name === "upload_file");
+    await tool!.execute({ path: lazy }, ctx({ sdk: sdk as never }), { signal: new AbortController().signal } as never);
+    expect(readAfterChange).toBeInstanceOf(Error);
+  });
+
+  it("refuses when the file is swapped between the path check and opening it", async () => {
+    const dir = path.join(tmp, "swap");
+    const file = path.join(dir, "clip.mp4");
+    await fs.mkdir(dir);
+    await fs.writeFile(file, "checked file");
+    openAsBlob.mockImplementationOnce(async (p: string) => {
+      // Replace the directory after resolveSafe and the stat ran.
+      await fs.rename(dir, `${dir}-old`);
+      await fs.mkdir(dir);
+      await fs.writeFile(file, "different file");
+      if (realOpenAsBlob.fn === null) throw new Error("real openAsBlob missing");
+      return realOpenAsBlob.fn(p);
+    });
+    const create = vi.fn();
+    const sdk = { uploads: { create }, billing: { state: vi.fn(async () => billingState(999_999_999)) } };
+    const tool = uploadTools().find((t) => t.name === "upload_file");
+    await expect(
+      tool!.execute({ path: file }, ctx({ sdk: sdk as never }), { signal: new AbortController().signal } as never),
+    ).rejects.toThrow(/changed while it was being opened/);
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("uploads a file inside the client's MCP roots", async () => {
