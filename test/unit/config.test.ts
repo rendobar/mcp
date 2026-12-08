@@ -123,7 +123,7 @@ describe("parseConfig", () => {
 
   it("forwards to <api-base>/mcp by default", async () => {
     const cfg = await parseConfig({ argv: ["--api-base=https://staging/"], env: {}, credsPath: "/no/such/file" });
-    expect(cfg.mcpUrl.href).toBe("https://staging/mcp");
+    expect(cfg.mcpUrl.origin + cfg.mcpUrl.pathname).toBe("https://staging/mcp");
   });
 
   it("takes the remote URL and toolsets from env, flags winning", async () => {
@@ -153,7 +153,7 @@ describe("parseConfig", () => {
     await expect(parseConfig({ ...base, env: { RENDOBAR_MCP_URL: "http://api.rendobar.test/mcp" } })).rejects.toThrow(ConfigError);
     await expect(parseConfig({ ...base, argv: ["--api-base=http://api.rendobar.test"], env: {} })).rejects.toThrow(ConfigError);
     const local = await parseConfig({ ...base, env: { RENDOBAR_MCP_URL: "http://127.0.0.1:8787/mcp" } });
-    expect(local.mcpUrl.href).toBe("http://127.0.0.1:8787/mcp");
+    expect(local.mcpUrl.origin + local.mcpUrl.pathname).toBe("http://127.0.0.1:8787/mcp");
   });
 
   it("points uploads at the remote MCP URL's host when only that URL is given", async () => {
@@ -167,5 +167,10 @@ describe("parseConfig", () => {
       env: {},
     });
     expect(both.apiBase).toBe("https://api.other.test");
+  });
+
+  it("selects the hosted default toolsets plus storage when none are given", async () => {
+    const cfg = await parseConfig({ argv: [], env: {}, credsPath: "/no/such/file" });
+    expect(cfg.mcpUrl.searchParams.get("toolsets")).toBe("core,media,jobs,assets,storage");
   });
 });

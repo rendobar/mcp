@@ -7,7 +7,7 @@ import { z } from "zod";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ListRootsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
-import { startProxy } from "../../src/proxy.js";
+import { LOCAL_FILES_INSTRUCTION, startProxy } from "../../src/proxy.js";
 import { createLogger } from "../../src/logger.js";
 import { createSdk } from "../../src/sdk.js";
 
@@ -111,7 +111,7 @@ function fakeRemote(opts: { tools?: string[]; partSize?: number; putUrl?: string
   const answer = (rpc: Rpc): unknown => {
     switch (rpc.method) {
       case "initialize":
-        return { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "rendobar", version: "1" } };
+        return { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "rendobar", version: "1" }, instructions: "Hosted guide." };
       case "tools/list":
         return { tools: (opts.tools ?? ["get_account", "submit_job"]).map(tool) };
       case "tools/call": {
@@ -229,6 +229,15 @@ describe("tools/call", () => {
     expect(req?.headers.get("x-rendobar-client")).toBe("mcp/0.0.0-dev");
     expect(req?.headers.get("mcp-session-id")).toBe("sess_1");
     expect(req?.headers.get("mcp-protocol-version")).toBe("2025-06-18");
+    // The MCP host on this machine, from initialize's clientInfo.
+    expect(req?.headers.get("x-rendobar-host")).toBe("test/1");
+  });
+
+  it("adds the local-files line to the hosted server's instructions", async () => {
+    fakeRemote();
+    const client = await connect();
+    expect(client.getInstructions()).toBe(`Hosted guide.\n\n${LOCAL_FILES_INSTRUCTION}`);
+    expect(LOCAL_FILES_INSTRUCTION).toMatch(/upload_file first.*Do not call upload_media/);
   });
 
   it("passes the remote's tool errors through unchanged", async () => {

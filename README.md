@@ -282,10 +282,10 @@ env:
 | Flag | Environment | Default |
 |---|---|---|
 | `--api-key` | `RENDOBAR_API_KEY` | the credentials file |
-| `--toolsets` | `RENDOBAR_TOOLSETS` | the hosted server's defaults (`core`, `media`, `jobs`, `assets`) |
+| `--toolsets` | `RENDOBAR_TOOLSETS` | the hosted defaults plus storage (`core`, `media`, `jobs`, `assets`, `storage`) |
 | `--mcp-url` | `RENDOBAR_MCP_URL` | `https://api.rendobar.com/mcp` |
 
-Given alone, `--mcp-url` also sends `upload_file` to that URL's host, so pointing it at another environment moves both. `--toolsets` is passed to the hosted server as `?toolsets=`. Use a comma list such as `media,jobs,storage`, or `all`.
+Given alone, `--mcp-url` also sends `upload_file` to that URL's host, so pointing it at another environment moves both. `--toolsets` is passed to the hosted server as `?toolsets=`. With none set, this package adds `storage` to the hosted defaults, so `browse_storage` lists the files in your connected buckets as `list_storage_files` did. Use a comma list such as `media,jobs,storage`, or `all`.
 
 Runs on **macOS, Linux and Windows**. Every release is tested on all three in CI. There are no native dependencies, so architecture does not matter: x64 and arm64 both work. Needs Node 20.10 or later, and the server checks at startup and exits with a clear message on older versions. Runtime dependencies: `@modelcontextprotocol/sdk` (the stdio and Streamable HTTP transports), `@rendobar/sdk` (uploads and the startup key check) and `zod`.
 
@@ -347,7 +347,7 @@ If you do not need Rendobar to read files off your machine, the hosted server at
 
 ## Telemetry
 
-None. This package sends nothing except the MCP messages your client sends, to the hosted server, and the bytes of files you pass to `upload_file`, to the presigned storage URL the hosted server hands out.
+Rendobar records usage server-side for every tool call that goes through this package: the tool name, whether it succeeded, how long it took, and the name and version of your MCP client and of this package. It never records your parameters, the tool results or the contents of your files. This package runs no analytics of its own. Besides your MCP messages, it sends only the bytes of files you pass to `upload_file`, to the presigned storage URL Rendobar hands out.
 
 ## Troubleshooting
 
@@ -371,13 +371,13 @@ None. This package sends nothing except the MCP messages your client sends, to t
 
 Full policy: **[rendobar.com/privacy](https://rendobar.com/privacy/)**. What this server does specifically:
 
-**Collected.** Your API key, read from the flag, the environment, or the credentials file. Every MCP message your client sends is forwarded to the hosted Rendobar server, and files you point `upload_file` at are uploaded to Rendobar's storage, to run the jobs you ask for. This package collects no telemetry of its own.
+**Collected.** Your API key, read from the flag, the environment, or the credentials file. Every MCP message your client sends is forwarded to the hosted Rendobar server, and files you point `upload_file` at are uploaded to Rendobar's storage, to run the jobs you ask for. Rendobar records usage for each tool call: tool name, outcome, duration and client name, never your parameters or file contents.
 
 **Not collected.** Nothing is read from your disk except the file paths you explicitly pass to `upload_file`.
 
 **Storage.** Uploaded inputs and job outputs live in Rendobar's storage and are removed on the retention schedule for your plan. The server keeps nothing on your machine beyond the credentials file the CLI writes.
 
-**Third parties.** None. Rendobar runs the jobs and stores the files.
+**Third parties.** Rendobar runs the jobs, stores the files and records the usage above. This package sends nothing to anyone else.
 
 **Contact.** [support@rendobar.com](mailto:support@rendobar.com), or open an issue on this repo.
 

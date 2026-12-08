@@ -32,6 +32,8 @@ interface CredsFile {
 }
 
 const DEFAULT_API_BASE = "https://api.rendobar.com";
+// shortcut: copies the hosted MCP_DEFAULT_TOOLSETS (core, media, jobs, assets); update both if those change.
+const DEFAULT_TOOLSETS = "core,media,jobs,assets,storage";
 const VALID_LEVELS = new Set(["debug", "info", "warn", "error"]);
 
 export async function parseConfig(opts: ParseConfigOptions): Promise<ResolvedConfig> {
@@ -74,7 +76,8 @@ export async function parseConfig(opts: ParseConfigOptions): Promise<ResolvedCon
   // The key travels in a header on every request, so only TLS, or this machine for local development.
   if (!isSecureUrl(apiBase)) throw new ConfigError("The API base must be an https URL (http only for localhost).");
   if (!isSecureUrl(mcpUrl.href)) throw new ConfigError("RENDOBAR_MCP_URL must be an https URL (http only for localhost).");
-  if (toolsets !== undefined && toolsets !== "") mcpUrl.searchParams.set("toolsets", toolsets);
+  // The hosted defaults plus storage: local users had bucket browsing (list_storage_files) before the proxy.
+  mcpUrl.searchParams.set("toolsets", toolsets === undefined || toolsets === "" ? DEFAULT_TOOLSETS : toolsets);
 
   const logLevelRaw = opts.env.RENDOBAR_LOG_LEVEL ?? "info";
   if (!VALID_LEVELS.has(logLevelRaw)) {

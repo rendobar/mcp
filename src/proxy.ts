@@ -42,6 +42,10 @@ const REQUEST_TIMEOUT_MS = 120_000;
 const WAIT_REQUEST_TIMEOUT_MS = 300_000;
 const ROOTS_TIMEOUT_MS = 10_000;
 
+/** Appended to the hosted server's instructions: only this process can read local files. */
+export const LOCAL_FILES_INSTRUCTION =
+  "For a file on the user's local disk, call upload_file first and use the URL it returns. Do not call upload_media for local files.";
+
 type Settle = (msg: JSONRPCMessage) => void;
 
 
@@ -67,8 +71,15 @@ export async function startProxy({ local, url, headers, sdk, logger }: ProxyOpti
   const uploads = new Map<RequestId, AbortController>();
   let ownIds = 0;
   let clientHasRoots = false;
+  // The MCP host on this machine (Cursor, Claude Desktop), from initialize, sent on every request.
+  let host: string | undefined;
 
   const remoteFetch = async (input: string | URL, init?: RequestInit): Promise<Response> => {
+    if (host !== undefined) {
+      const headers = new Headers(init?.headers);
+      headers.set("X-Rendobar-Host", host);
+      init = { ...init, headers };
+    }
     const request = parseRequest(init?.body);
     // Notifications, answers to the server and the GET stream are not timed: the stream lives for the session.
     if (request === undefined) return fetch(input, init);
@@ -171,6 +182,7 @@ export async function startProxy({ local, url, headers, sdk, logger }: ProxyOpti
       if (msg.method === "initialize") {
         const caps = msg.params?.capabilities;
         clientHasRoots = typeof caps === "object" && caps !== null && "roots" in caps;
+        host = hostOf(msg.params?.clientInfo);
       }
       if (msg.method === "initialize" || msg.method === "tools/list") watched.set(msg.id, msg.method);
     } else if (isJSONRPCNotification(msg) && msg.method === "notifications/cancelled") {
@@ -206,6 +218,10 @@ export async function startProxy({ local, url, headers, sdk, logger }: ProxyOpti
           if (method === "initialize" && typeof result.protocolVersion === "string") {
             // The pipe bypasses Client, which normally sends this header on every later request.
             remote.setProtocolVersion(result.protocolVersion);
+          }
+          if (method === "initialize") {
+            const given = typeof result.instructions === "string" ? `${result.instructions}\n\n` : "";
+            result.instructions = `${given}${LOCAL_FILES_INSTRUCTION}`;
           }
           if (method === "tools/list") addUploadTool(result);
         }
@@ -247,6 +263,14 @@ export async function startProxy({ local, url, headers, sdk, logger }: ProxyOpti
       closeBoth();
     },
   };
+}
+
+/** `name/version` from initialize's clientInfo, as a header value: printable ASCII, bounded. Untrusted. */
+function hostOf(info: unknown): string | undefined {
+  if (typeof info !== "object" || info === null || !("name" in info) || typeof info.name !== "string") return undefined;
+  const version = "version" in info && typeof info.version === "string" ? `/${info.version}` : "";
+  const value = `${info.name}${version}`.replace(/[^\x21-\x7e]/g, "").slice(0, 64);
+  return value === "" ? undefined : value;
 }
 
 /** The request a POST body carries, or undefined for a notification, an answer or a batch. */
