@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { promises as fs } from "node:fs";
+import { promises as fs, openAsBlob } from "node:fs";
 import path from "node:path";
 import { defineTool, type AnyToolDef, type ToolExtra, widen } from "./util.js";
 import { resolveSafe } from "../paths.js";
@@ -39,55 +39,42 @@ const uploadFileTool = defineTool({
     // 1. Resolve path safely.
     const resolved = await resolveSafe(args.path, { cwd: process.cwd() });
 
-    // 2. Open the file once and operate on the handle. Statting by path and then
-    //    re-reading by path opens a TOCTOU window (the path could be swapped for
-    //    a symlink between the two calls). A single FileHandle for both stat and
-    //    read closes that window.
-    const fh = await fs.open(resolved, "r");
-    try {
-      const stat = await fh.stat();
-      if (!stat.isFile()) {
-        throw new Error(`Path is not a regular file: ${path.basename(resolved)}`);
-      }
-      const sizeBytes = stat.size;
-
-      // 3. Pre-stream size gate. Lazily fetch the limit if cold.
-      const maxFileSize = await ensureCachedMaxFileSize(ctx);
-      if (sizeBytes > maxFileSize) {
-        throw new Error(
-          `File size (${sizeBytes} bytes) exceeds plan limit (${maxFileSize} bytes). ` +
-            `Upgrade your plan for larger uploads.`,
-        );
-      }
-
-      ctx.logger.debug({ msg: "upload_start", basename: path.basename(resolved), sizeBytes });
-
-      // 4. Read into memory and upload as a Blob.
-      //
-      // Streaming via Readable.toWeb(...) hit "RequestInit: duplex option is required
-      // when sending a body" because Node's fetch requires duplex:'half' for stream
-      // bodies and the SDK request layer doesn't set it. Buffering avoids that
-      // entirely — Blob is a fully-buffered BodyInit and works everywhere.
-      //
-      // Memory bound: maxInputFileSize (free=500MB, pro=10GB) — same ceiling the
-      // pre-stream gate enforces. v2 candidate: patch SDK to set duplex, then
-      // restore streaming + ProgressTransform for files >5MB.
-      const buffer = await fh.readFile();
-      const blob = new Blob([buffer]);
-
-      // SDK 3.0.0: uploads.create() presigns + uploads + finalizes in one call
-      // and returns the ready asset; reference it by its stable content URL.
-      const asset = await getSdk(ctx).uploads.create(blob, {
-        filename: args.filename ?? path.basename(resolved),
-        signal: extra.signal,
-      });
-
-      ctx.logger.info({ msg: "upload_complete", basename: path.basename(resolved), sizeBytes });
-
-      return { downloadUrl: asset.url, sizeBytes };
-    } finally {
-      await fh.close();
+    // 2. Check it is a regular file. openAsBlob would also open a directory or a
+    //    device by path, so this check has to come first.
+    const stat = await fs.stat(resolved);
+    if (!stat.isFile()) {
+      throw new Error(`Path is not a regular file: ${path.basename(resolved)}`);
     }
+
+    // 3. A file-backed Blob: bytes are read only as the SDK sends them, and the
+    //    SDK slices it for multipart, so memory stays flat at any file size.
+    //    Reading the whole file into a Buffer broke past 2 GiB. The Blob records
+    //    size and mtime when opened and fails the read if the file changes after,
+    //    so the size checked below is the size that gets sent.
+    const blob = await openAsBlob(resolved);
+    const sizeBytes = blob.size;
+
+    // 4. Pre-upload size gate. Lazily fetch the limit if cold.
+    const maxFileSize = await ensureCachedMaxFileSize(ctx);
+    if (sizeBytes > maxFileSize) {
+      throw new Error(
+        `File size (${sizeBytes} bytes) exceeds plan limit (${maxFileSize} bytes). ` +
+          `Upgrade your plan for larger uploads.`,
+      );
+    }
+
+    ctx.logger.debug({ msg: "upload_start", basename: path.basename(resolved), sizeBytes });
+
+    // SDK 3.0.0: uploads.create() presigns + uploads + finalizes in one call
+    // and returns the ready asset; reference it by its stable content URL.
+    const asset = await getSdk(ctx).uploads.create(blob, {
+      filename: args.filename ?? path.basename(resolved),
+      signal: extra.signal,
+    });
+
+    ctx.logger.info({ msg: "upload_complete", basename: path.basename(resolved), sizeBytes });
+
+    return { downloadUrl: asset.url, sizeBytes };
   },
 });
 

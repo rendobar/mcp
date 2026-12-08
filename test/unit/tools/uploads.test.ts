@@ -5,6 +5,15 @@ import { tmpdir } from "node:os";
 import { uploadTools } from "../../../src/tools/uploads.js";
 import type { RendobarContext } from "../../../src/context.js";
 
+// Pass-through spy: the upload must hand the SDK a file-backed Blob from
+// openAsBlob, never a buffer of the whole file (that breaks past 2 GiB).
+const openAsBlob = vi.hoisted(() => vi.fn());
+vi.mock("node:fs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs")>();
+  openAsBlob.mockImplementation(real.openAsBlob);
+  return { ...real, openAsBlob };
+});
+
 const fakeLogger = () => ({
   debug: vi.fn(),
   info: vi.fn(),
@@ -128,5 +137,22 @@ describe("upload_file", () => {
     );
     expect(billingStateFn).toHaveBeenCalledOnce();
     expect(c.cachedMaxFileSize).toBe(100);
+  });
+
+  it("uploads a file-backed Blob instead of reading the file into memory", async () => {
+    const create = vi.fn(async (_file: Blob, _opts: unknown) => ({ url: "https://x" }));
+    const sdk = {
+      uploads: { create },
+      billing: { state: vi.fn(async () => billingState(999_999_999)) },
+    };
+    const c = ctx({ sdk: sdk as never });
+    const tool = uploadTools().find((t) => t.name === "upload_file");
+    openAsBlob.mockClear();
+    await tool!.execute({ path: small }, c, { signal: new AbortController().signal } as never);
+    expect(openAsBlob).toHaveBeenCalledOnce();
+    const blob: unknown = await openAsBlob.mock.results[0]?.value;
+    expect(create.mock.calls[0]?.[0]).toBe(blob);
+    if (!(blob instanceof Blob)) throw new Error("openAsBlob did not return a Blob");
+    expect(await blob.text()).toBe("hello world");
   });
 });
