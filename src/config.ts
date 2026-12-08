@@ -38,8 +38,8 @@ export interface ParseConfigOptions {
 export interface OAuthSession {
   accessToken: string;
   refreshToken: string | null;
-  /** Epoch ms. 0 when the file has none, which reads as expired. */
-  expiresAt: number;
+  /** Epoch ms. Null when the file has none: used as-is, like the CLI does. */
+  expiresAt: number | null;
   credsPath: string;
 }
 
@@ -71,7 +71,7 @@ export function oauthFromCreds(creds: CredsFile, credsPath: string): OAuthSessio
   return {
     accessToken: creds.accessToken,
     refreshToken: creds.refreshToken ?? null,
-    expiresAt: creds.expiresAt ?? 0,
+    expiresAt: creds.expiresAt ?? null,
     credsPath,
   };
 }

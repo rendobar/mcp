@@ -26,7 +26,8 @@ const tokenResponseSchema = z.object({
 
 const inflight = new WeakMap<RendobarContext, Promise<void>>();
 
-const isFresh = (s: OAuthSession): boolean => s.expiresAt > Date.now() + REFRESH_BUFFER_MS;
+const isFresh = (s: OAuthSession): boolean =>
+  s.expiresAt === null || s.expiresAt > Date.now() + REFRESH_BUFFER_MS;
 
 /** Refresh the `rb login` access token when it is about to expire. No-op for API keys. */
 export async function ensureFreshOAuth(ctx: RendobarContext): Promise<void> {

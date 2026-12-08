@@ -31,7 +31,7 @@ async function contextWith(session: Omit<OAuthSession, "credsPath">): Promise<Re
     type: "oauth",
     accessToken: full.accessToken,
     ...(full.refreshToken === null ? {} : { refreshToken: full.refreshToken }),
-    expiresAt: full.expiresAt,
+    ...(full.expiresAt === null ? {} : { expiresAt: full.expiresAt }),
     identity: { orgName: "Acme", plan: "pro" },
   }));
   return createContext(
@@ -256,5 +256,14 @@ describe("ensureFreshOAuth", () => {
     const ctx = await contextWith({ accessToken: "at_old", refreshToken: "rt_old", expiresAt: Date.now() - 1 });
     stubTokenEndpoint(Response.json({ error: "invalid_grant" }, { status }));
     await expect(ensureFreshOAuth(ctx)).rejects.toThrow(/expired.*rb login/);
+  });
+
+  // Matches the CLI: a session saved without an expiry is used until the API rejects it.
+  it("uses a session with no expiry as-is", async () => {
+    const ctx = await contextWith({ accessToken: "at_old", refreshToken: "rt_old", expiresAt: null });
+    const fetchMock = stubTokenEndpoint(new Response("{}"));
+    await ensureFreshOAuth(ctx);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(ctx.config.oauth?.accessToken).toBe("at_old");
   });
 });

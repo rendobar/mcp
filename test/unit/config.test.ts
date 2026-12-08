@@ -143,7 +143,7 @@ describe("parseConfig", () => {
   it("reads OAuth credentials without a refresh token or expiry", async () => {
     await fs.writeFile(credsFile, JSON.stringify({ type: "oauth", accessToken: "at_123" }));
     const cfg = await parseConfig({ argv: [], env: {}, credsPath: credsFile });
-    expect(cfg.oauth).toEqual({ accessToken: "at_123", refreshToken: null, expiresAt: 0, credsPath: credsFile });
+    expect(cfg.oauth).toEqual({ accessToken: "at_123", refreshToken: null, expiresAt: null, credsPath: credsFile });
   });
 
   it("an explicit API key wins over OAuth credentials in the file", async () => {
