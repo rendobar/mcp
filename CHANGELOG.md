@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.0.0](https://github.com/rendobar/mcp/compare/v1.13.2...v2.0.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* @rendobar/mcp now forwards to the hosted server at https://api.rendobar.com/mcp.
+    - The createRendobarMcpServer export is removed.
+    - list_storage_files is replaced by the hosted browse_storage tool (storage toolset, on by default).
+    - RENDOBAR_API_KEY is required at startup; the key is checked before tools are listed.
+    - Tool names, inputs and outputs follow the hosted server; for example get_account returns balanceNanodollars instead of balanceUsd.
+    - Local PostHog telemetry is removed; tool calls are recorded by the hosted server instead.
+
+### Features
+
+* forward to the hosted MCP server and keep upload_file local ([#244](https://github.com/rendobar/mcp/issues/244)) ([8ceed74](https://github.com/rendobar/mcp/commit/8ceed74ddca8bda0dd5b06b098da81a80c566aac))
+
 ## [1.13.2](https://github.com/rendobar/mcp/compare/v1.13.1...v1.13.2) (2026-12-07)
 
 
