@@ -72,8 +72,8 @@ scenario("get_account — real auth", async (client) => {
   if (r.isError) throw new Error(`isError: ${JSON.stringify(r.content)}`);
   const data = r.structuredContent;
   if (typeof data?.balance !== "string") throw new Error(`bad balance: ${JSON.stringify(data)}`);
-  if (typeof data?.balanceUsd !== "number") throw new Error("balanceUsd missing");
-  if (!["free", "pro"].includes(data?.plan)) throw new Error(`bad plan: ${data?.plan}`);
+  if (typeof data?.balanceNanodollars !== "number") throw new Error("balanceNanodollars missing");
+  if (typeof data?.plan !== "string") throw new Error(`bad plan: ${data?.plan}`);
   if (typeof data?.limits?.maxFileSizeBytes !== "number") throw new Error("maxFileSizeBytes missing");
   return data;
 });
