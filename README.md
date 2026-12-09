@@ -134,8 +134,9 @@ README enumerates job types. A new one appears here without a release.
 
 ```jsonc
 get_account {}
-// → { "balance": "$4.86", "plan": "free",
-//     "limits": { "activeJobs": "0/1", "maxFileSize": "500 MB", ... }, ... }
+// → { "balance": "$4.86", "balanceNanodollars": 4860000000, "plan": "free",
+//     "limits": { "activeJobs": "0/1", "maxFileSize": "500 MB", ... },
+//     "billing": { "monthToDateSpend": "$0.12", ... }, ... }
 ```
 
 Worth a call before submitting something expensive.
@@ -145,8 +146,9 @@ Worth a call before submitting something expensive.
 ```jsonc
 list_jobs { "status": "complete", "limit": 5 }
 // → { "jobs": [ { "id": "job_9f2a", "type": "ffmpeg", "status": "complete",
-//                 "createdAt": "2026-08-04T09:12:00Z", "cost": "$0.01",
-//                 "output": { "url": "https://cdn.rendobar.com/o/job_9f2a/out.mp4" } } ] }
+//                 "createdAt": "3h ago", "cost": "$0.01",
+//                 "output": { "file": null, "fileCount": 2, ... } } ],
+//     "total": 41, "nextCursor": "5", "hint": "Showing 1-5 of 41. ..." }
 ```
 
 The compact row is enough to find a result you lost. Call `get_job` when you
@@ -179,15 +181,15 @@ agent has no use for. Use the id in `destinations`, or as
 
 ```jsonc
 browse_storage { "storageId": "raw-archive" }
-// → { "folders": [ { "prefix": "2026/", "uri": "storage://raw-archive/2026/" } ],
+// → { "folders": [ "2026/" ],
 //     "files": [ { "key": "notes.txt", "size": 800, "lastModified": "2026-09-01T00:00:00.000Z",
-//                  "uri": "storage://raw-archive/notes.txt" } ],
-//     "cursor": null }
+//                  "url": "https://..." } ],
+//     "cursor": null, "hint": "...", "webUrl": "https://app.rendobar.com/storage/..." }
 ```
 
-Every entry carries its own `storage://` uri, ready to hand straight to
-`submit_job`. Pass a folder's prefix to go one level deeper. `browse_storage` is
-in the `storage` toolset, so start the server with `--toolsets=media,jobs,assets,storage`.
+Use a file as `storage://raw-archive/<key>` in `submit_job`. Pass a folder as
+`prefix` to go one level deeper. `browse_storage` is in the `storage` toolset,
+which this package turns on by default.
 
 ## Install
 
