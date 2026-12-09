@@ -30,7 +30,7 @@ export async function resolveSafe(input: string, opts: ResolveOptions): Promise<
  * Whether `target` is `root` or below it. Compares through path.relative rather
  * than a string prefix, so a drive or filesystem root (`C:\`, `/`) works too.
  */
-export function isInside(root: string, target: string, paths: path.PlatformPath = path): boolean {
+export function isInside(root: string, target: string, paths: typeof path.posix = path): boolean {
   const rel = paths.relative(root, target);
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${paths.sep}`) && !paths.isAbsolute(rel));
 }
