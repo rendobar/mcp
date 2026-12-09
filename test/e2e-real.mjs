@@ -15,6 +15,9 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixturePath = path.resolve(here, "e2e-fixtures", "sample.txt");
 
+// Hosted by Rendobar: a third-party sample site broke its TLS certificate and every run failed its jobs.
+const SAMPLE_VIDEO = "https://cdn.rendobar.com/assets/examples/sample.mp4";
+
 const API_KEY = process.env.RENDOBAR_API_KEY;
 if (!API_KEY) {
   console.error("[e2e] RENDOBAR_API_KEY required");
@@ -132,24 +135,22 @@ scenario("upload_file — nonexistent path returns isError", async (client) => {
   return { isError: true, snippet: text.slice(0, 80) };
 });
 
-scenario("REAL raw.ffmpeg job — transcode 1MB sample to mp4", async (client) => {
+scenario("REAL raw.ffmpeg job — transcode a small sample to mp4", async (client) => {
   // Real charge: ~$0.0005 (~5 cents per minute of output). User has $29.48.
   const submit = await client.callTool({
     name: "submit_job",
     arguments: {
       type: "raw.ffmpeg",
-      inputs: { input: "https://sample-videos.com/video321/mp4/240/big_buck_bunny_240p_1mb.mp4" },
+      inputs: { input: SAMPLE_VIDEO },
       params: { command: "ffmpeg -i input -c:v libx264 -preset ultrafast -crf 28 output.mp4" },
       idempotencyKey: `e2e-ffmpeg-${Date.now()}`,
     },
   });
-  if (submit.isError) {
-    return { skipped: "submit failed", err: JSON.parse(submit.content?.[0]?.text ?? "{}") };
-  }
+  if (submit.isError) throw new Error(`submit failed: ${submit.content?.[0]?.text}`);
   const { jobId, status: initialStatus } = submit.structuredContent ?? {};
   if (!jobId) throw new Error("no jobId");
 
-  // Poll up to ~60s. Bunny is small; should be fast.
+  // Poll up to ~60s. The sample is small; should be fast.
   let final = null;
   for (let i = 0; i < 30; i++) {
     await new Promise((r) => setTimeout(r, 2000));
@@ -161,7 +162,8 @@ scenario("REAL raw.ffmpeg job — transcode 1MB sample to mp4", async (client) =
       break;
     }
   }
-  return { jobId, initialStatus, final: final ?? "still running after 60s" };
+  if (final?.status !== "complete") throw new Error(`job ${jobId} did not complete: ${JSON.stringify(final?.error ?? final?.status ?? "still running after 60s")}`);
+  return { jobId, initialStatus, final };
 });
 
 scenario("REAL raw.ffmpeg + cancel_job (race the dispatcher)", async (client) => {
@@ -169,7 +171,7 @@ scenario("REAL raw.ffmpeg + cancel_job (race the dispatcher)", async (client) =>
     name: "submit_job",
     arguments: {
       type: "raw.ffmpeg",
-      inputs: { input: "https://sample-videos.com/video321/mp4/240/big_buck_bunny_240p_1mb.mp4" },
+      inputs: { input: SAMPLE_VIDEO },
       params: { command: "ffmpeg -i input -c copy output.mp4" },
       idempotencyKey: `e2e-cancel-${Date.now()}`,
     },
