@@ -1,41 +1,56 @@
-import { isApiError } from "@rendobar/sdk";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import type { RendobarContext } from "./context.js";
+import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
-type ToolFn<T> = () => Promise<T>;
+/** A failure the agent should see as-is, with whether trying again can help. */
+export class CallError extends Error {
+  constructor(
+    message: string,
+    readonly retryable: boolean,
+  ) {
+    super(message);
+    this.name = "CallError";
+  }
+}
 
-export function withErrorMapping<T>(
-  ctx: RendobarContext,
-  tool: string,
-  fn: ToolFn<T>,
-): () => Promise<CallToolResult> {
-  return async () => {
-    const start = Date.now();
-    try {
-      const data = await fn();
-      ctx.logger.info({ tool, durationMs: Date.now() - start, ok: true });
-      return {
-        content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
-        structuredContent: data as Record<string, unknown>,
-      };
-    } catch (e) {
-      const durationMs = Date.now() - start;
-      if (isApiError(e)) {
-        ctx.logger.error({ tool, durationMs, ok: false, errCode: e.code, errMsg: e.message });
-        return {
-          isError: true,
-          content: [{
-            type: "text",
-            // Same error contract as the remote MCP server and the REST
-            // envelope: stable machine code + human message + retryable signal.
-            text: JSON.stringify({
-              error: { code: e.code, message: e.message, retryable: e.statusCode === 429 },
-            }),
-          }],
-        };
-      }
-      ctx.logger.error({ tool, durationMs, ok: false, err: String(e) });
-      throw e;
+/** A failed forward, as the agent sees it. */
+export interface Failure {
+  message: string;
+  retryable: boolean;
+  retryAfterSeconds?: number;
+}
+
+/** Seconds from a Retry-After header, which is either seconds or an HTTP date. */
+function retryAfterSeconds(value: string | undefined): number | undefined {
+  if (value === undefined || value === "") return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(0, Math.ceil(seconds));
+  const date = Date.parse(value);
+  return Number.isNaN(date) ? undefined : Math.max(0, Math.ceil((date - Date.now()) / 1000));
+}
+
+/** The hosted server's own words for an HTTP-level failure, plus what to do about it. */
+export function describeFailure(err: unknown, retryAfter?: string): Failure {
+  if (err instanceof StreamableHTTPError) {
+    if (err.code === 401) {
+      return { message: `${err.message} Set RENDOBAR_API_KEY to a key from https://app.rendobar.com/settings/api-keys.`, retryable: false };
     }
-  };
+    if (err.code === 429) {
+      const seconds = retryAfterSeconds(retryAfter);
+      const wait = seconds === undefined ? "a few seconds" : `${seconds} seconds`;
+      return {
+        message: `Rendobar is rate limiting this API key. Retry after ${wait}. ${err.message}`,
+        retryable: true,
+        ...(seconds === undefined ? {} : { retryAfterSeconds: seconds }),
+      };
+    }
+    return { message: err.message, retryable: err.code !== undefined && err.code >= 500 };
+  }
+  if (err instanceof Error && err.name === "TimeoutError") {
+    return { message: "The hosted Rendobar server did not answer in time.", retryable: true };
+  }
+  if (err instanceof Error) {
+    // Node's fetch says only "fetch failed"; the reason (DNS, refused, TLS) is in the cause.
+    const cause = err.cause instanceof Error ? err.cause.message : err.cause === undefined ? "" : String(err.cause);
+    return { message: cause === "" ? err.message : `${err.message}: ${cause}`, retryable: true };
+  }
+  return { message: String(err), retryable: false };
 }

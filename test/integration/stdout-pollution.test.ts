@@ -9,7 +9,9 @@ const binPath = path.resolve(here, "..", "..", "dist", "bin.js");
 describe("stdout-pollution", () => {
   it("server emits only JSON-RPC frames on stdout during initialize handshake", async () => {
     const child = spawn("node", [binPath], {
-      env: { ...process.env, RENDOBAR_API_KEY: "rb_test_dummy" },
+      // A closed local port: the forward fails fast and offline, and the proxy
+      // must still answer with a JSON-RPC frame (an error) and nothing else.
+      env: { ...process.env, RENDOBAR_API_KEY: "rb_test_dummy", RENDOBAR_MCP_URL: "http://127.0.0.1:9/mcp" },
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -70,8 +72,7 @@ describe("stdout-pollution", () => {
       } catch (e) {
         throw new Error(`Non-JSON line on stdout: '${line}'\nFull stderr: ${stderr}`);
       }
-      const obj = parsed as { jsonrpc?: string };
-      expect(obj.jsonrpc).toBe("2.0");
+      expect(parsed).toMatchObject({ jsonrpc: "2.0" });
     }
 
     // Stderr is allowed (logger writes there). It should contain at least the ready log.

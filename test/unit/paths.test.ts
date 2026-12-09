@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import { resolveSafe } from "../../src/paths.js";
+import { isInside, resolveSafe } from "../../src/paths.js";
 
 describe("resolveSafe", () => {
   let tmp: string;
@@ -38,8 +38,8 @@ describe("resolveSafe", () => {
       await fs.symlink(target, link);
     } catch (e) {
       // On Windows, creating symlinks may require elevation. Skip if EPERM.
-      const err = e as NodeJS.ErrnoException;
-      if (err.code === "EPERM" || err.code === "ENOSYS") {
+      const code = e instanceof Error && "code" in e ? e.code : undefined;
+      if (code === "EPERM" || code === "ENOSYS") {
         return; // skip — not a code bug
       }
       throw e;
@@ -66,5 +66,32 @@ describe("resolveSafe", () => {
 
   it("rejects nonexistent files", async () => {
     await expect(resolveSafe("does-not-exist.mp4", { cwd: tmp })).rejects.toThrow();
+  });
+
+  it("allows no path when the roots list is empty", async () => {
+    await expect(resolveSafe(target, { cwd: tmp, roots: [] })).rejects.toThrow(/outside.*roots/i);
+  });
+
+  it("accepts a file under a filesystem root used as the MCP root", async () => {
+    const resolved = await resolveSafe(target, { cwd: tmp, roots: [path.parse(await fs.realpath(tmp)).root] });
+    expect(resolved).toBe(await fs.realpath(target));
+  });
+});
+
+describe("isInside", () => {
+  it("handles a Windows drive root and stays on its drive", () => {
+    expect(isInside("C:\\", "C:\\Users\\me\\clip.mp4", path.win32)).toBe(true);
+    expect(isInside("C:\\", "D:\\clip.mp4", path.win32)).toBe(false);
+  });
+
+  it("handles the POSIX filesystem root", () => {
+    expect(isInside("/", "/home/me/clip.mp4", path.posix)).toBe(true);
+  });
+
+  it("rejects siblings and parents, but not names that only start with dots", () => {
+    expect(isInside("/srv/media", "/srv/media-other/x", path.posix)).toBe(false);
+    expect(isInside("/srv/media", "/srv", path.posix)).toBe(false);
+    expect(isInside("/srv/media", "/srv/media/..clip", path.posix)).toBe(true);
+    expect(isInside("/srv/media", "/srv/media", path.posix)).toBe(true);
   });
 });

@@ -9,15 +9,14 @@ export class ConfigError extends Error {
 
 export interface ResolvedConfig {
   /**
-   * `null` when no key was supplied via any source. The server still boots and
-   * advertises its tools, so hosts can introspect via `tools/list` before the
-   * user configures auth — e.g. directory crawlers like Glama that launch the
-   * server with no credentials, or an IDE that lists tools before prompting for
-   * secrets. The key is required only when a tool is executed; see `getSdk` in
-   * context.ts.
+   * `null` when no key was supplied via any source. The server still starts, but
+   * the hosted server refuses every request without a key, tool listing
+   * included, and that refusal names RENDOBAR_API_KEY.
    */
   apiKey: string | null;
   apiBase: string;
+  /** The remote MCP endpoint every message is forwarded to, with `?toolsets=` when one was chosen. */
+  mcpUrl: URL;
   logLevel: "debug" | "info" | "warn" | "error";
 }
 
@@ -33,6 +32,8 @@ interface CredsFile {
 }
 
 const DEFAULT_API_BASE = "https://api.rendobar.com";
+// shortcut: copies the hosted MCP_DEFAULT_TOOLSETS (core, media, jobs, assets); update both if those change.
+const DEFAULT_TOOLSETS = "core,media,jobs,assets,storage";
 const VALID_LEVELS = new Set(["debug", "info", "warn", "error"]);
 
 export async function parseConfig(opts: ParseConfigOptions): Promise<ResolvedConfig> {
@@ -51,7 +52,9 @@ export async function parseConfig(opts: ParseConfigOptions): Promise<ResolvedCon
   }
 
   const rawKey = flagKey ?? opts.env.RENDOBAR_API_KEY ?? fileCreds.apiKey;
-  const apiBase = flagBase ?? fileCreds.apiBase ?? DEFAULT_API_BASE;
+  const mcpOverride = parseFlag(opts.argv, "--mcp-url") ?? opts.env.RENDOBAR_MCP_URL;
+  // A remote MCP URL given alone (staging, local dev) also points uploads at that host.
+  const apiBase = flagBase ?? fileCreds.apiBase ?? originOf(mcpOverride) ?? DEFAULT_API_BASE;
 
   // A missing key is NOT an error: the server boots keyless so tools can be
   // listed (tool execution then fails with a clear message — see getSdk). But a
@@ -63,6 +66,19 @@ export async function parseConfig(opts: ParseConfigOptions): Promise<ResolvedCon
     );
   }
 
+  const toolsets = parseFlag(opts.argv, "--toolsets") ?? opts.env.RENDOBAR_TOOLSETS;
+  let mcpUrl: URL;
+  try {
+    mcpUrl = new URL(mcpOverride ?? `${apiBase.replace(/\/+$/, "")}/mcp`);
+  } catch {
+    throw new ConfigError("Invalid RENDOBAR_MCP_URL: it must be an absolute URL such as https://api.rendobar.com/mcp.");
+  }
+  // The key travels in a header on every request, so only TLS, or this machine for local development.
+  if (!isSecureUrl(apiBase)) throw new ConfigError("The API base must be an https URL (http only for localhost).");
+  if (!isSecureUrl(mcpUrl.href)) throw new ConfigError("RENDOBAR_MCP_URL must be an https URL (http only for localhost).");
+  // The hosted defaults plus storage: local users had bucket browsing (list_storage_files) before the proxy.
+  mcpUrl.searchParams.set("toolsets", toolsets === undefined || toolsets === "" ? DEFAULT_TOOLSETS : toolsets);
+
   const logLevelRaw = opts.env.RENDOBAR_LOG_LEVEL ?? "info";
   if (!VALID_LEVELS.has(logLevelRaw)) {
     throw new ConfigError(
@@ -73,6 +89,7 @@ export async function parseConfig(opts: ParseConfigOptions): Promise<ResolvedCon
   return {
     apiKey,
     apiBase,
+    mcpUrl,
     logLevel: logLevelRaw as ResolvedConfig["logLevel"],
   };
 }
@@ -89,4 +106,25 @@ function parseFlag(argv: string[], name: string): string | undefined {
     }
   }
   return undefined;
+}
+
+/** The origin of a URL, or undefined when there is none or it does not parse (reported later). */
+function originOf(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return undefined;
+  }
+}
+
+/** https anywhere, http only to this machine (local development and tests). */
+export function isSecureUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (url.protocol === "https:") return true;
+    return url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  } catch {
+    return false;
+  }
 }

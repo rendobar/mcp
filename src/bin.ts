@@ -3,12 +3,18 @@ import { homedir, platform } from "node:os";
 import path from "node:path";
 import { createLogger } from "./logger.js";
 import { parseConfig, ConfigError, type ResolvedConfig } from "./config.js";
-import { createRendobarMcpServer } from "./server.js";
+import { startProxy } from "./proxy.js";
+import { checkApiKey, createSdk } from "./sdk.js";
+
+/** How long pending requests may finish after the client closes stdin. */
+const STDIN_END_DRAIN_MS = 60_000;
 import { VERSION } from "./version.js";
 
 
 const HELP_TEXT = `@rendobar/mcp v${VERSION}
-Local stdio Model Context Protocol server for Rendobar.
+Local stdio Model Context Protocol server for Rendobar. Forwards every
+message to the hosted server (https://api.rendobar.com/mcp) and adds one
+local tool, upload_file, for files on this machine.
 
 Usage:
   rendobar-mcp [options]
@@ -16,6 +22,9 @@ Usage:
 Options:
   --api-key=<key>     API key (overrides env and credentials file)
   --api-base=<url>    API base URL (default: https://api.rendobar.com)
+  --mcp-url=<url>     Remote MCP URL (default: <api-base>/mcp; env RENDOBAR_MCP_URL)
+  --toolsets=<list>   Toolsets to load, e.g. media,jobs,storage or all
+                      (default: the server's defaults; env RENDOBAR_TOOLSETS)
   --help              Show this help and exit
   --version           Print version and exit
 
@@ -83,37 +92,49 @@ async function main(): Promise<void> {
     patchConsole: true,
   });
 
-  // Build server.
-  const { server, cleanup } = await createRendobarMcpServer({ config, logger });
-
-  // Wire signals.
-  let shuttingDown = false;
-  const shutdown = async (signal: string): Promise<void> => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    logger.info({ msg: "shutdown", signal });
-    try { await cleanup(); } catch { /* swallow */ }
-    process.exit(0);
-  };
-  process.on("SIGINT", () => { void shutdown("SIGINT"); });
-  process.on("SIGTERM", () => { void shutdown("SIGTERM"); });
-
-  // Booting without a key is allowed (so hosts can list tools before auth is
-  // configured); warn on stderr so an interactive user notices the misconfig.
   if (config.apiKey === null) {
     logger.warn({
       msg: "no_api_key",
-      detail:
-        "Started without an API key. Tools are listed but will fail when called. " +
-        "Set RENDOBAR_API_KEY to enable them.",
+      detail: "Started without an API key, so the hosted server will refuse every request. Set RENDOBAR_API_KEY.",
     });
   }
 
-  // Connect transport.
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+  const headers: Record<string, string> = {
+    ...(config.apiKey === null ? {} : { Authorization: `Bearer ${config.apiKey}` }),
+    // Attributes this traffic to the local package in Rendobar's usage data.
+    "X-Rendobar-Client": `mcp/${VERSION}`,
+  };
+  const sdk =
+    config.apiKey === null ? null : createSdk({ apiKey: config.apiKey, apiBase: config.apiBase, client: `mcp/${VERSION}` });
+  // Listeners go on before the proxy starts reading stdin, so an early EOF is not missed.
+  const started = startProxy({ local: new StdioServerTransport(), url: config.mcpUrl, headers, sdk, logger });
 
-  logger.info({ msg: "ready", version: VERSION });
+  // Ends the startup key check when the server shuts down first.
+  const keyCheck = new AbortController();
+  let shuttingDown = false;
+  const shutdown = async (reason: string): Promise<void> => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info({ msg: "shutdown", reason });
+    keyCheck.abort();
+    const proxy = await started;
+    // A client that writes its last request and closes stdin still gets the answer.
+    if (reason === "stdin_end") await proxy.drain(STDIN_END_DRAIN_MS);
+    await proxy.close();
+    // Flush stdout before exiting: on some platforms pipe writes are asynchronous.
+    await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
+    // Let the event loop empty instead of process.exit(): exiting while fetch's sockets are still
+    // closing trips a libuv assertion on Windows. The unref'd timer is the backstop.
+    process.exitCode = 0;
+    setTimeout(() => process.exit(0), 3000).unref();
+  };
+  process.on("SIGINT", () => { void shutdown("SIGINT"); });
+  process.on("SIGTERM", () => { void shutdown("SIGTERM"); });
+  process.stdin.once("end", () => { void shutdown("stdin_end"); });
+  await started;
+  if (sdk !== null) void checkApiKey(sdk, logger, keyCheck.signal);
+
+  logger.info({ msg: "ready", version: VERSION, url: config.mcpUrl.origin + config.mcpUrl.pathname });
 }
 
 main().catch((e) => {
