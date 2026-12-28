@@ -6,8 +6,8 @@
 // unclaimed with a decaying tool list for weeks. Registry and listing state is
 // external, mutable, and nothing here watches it.
 //
-// Scope is deliberately narrow. Only two directories publish a machine-readable
-// record: the official MCP registry and Glama. Every other listing (mcp.so,
+// Scope is deliberately narrow. Only two directories publish a record we can read
+// reliably: the official MCP registry and Glama. Every other listing (mcp.so,
 // Smithery, LobeHub, awesome-* lists) is HTML only, and scraping them would rot
 // faster than it would catch anything. Those are one-time submissions anyway.
 //
@@ -96,30 +96,47 @@ async function checkRegistry() {
 }
 
 // ── Glama ─────────────────────────────────────────────────────
-// Soft checks only. Glama's HTML page and its public API are separate data
-// paths: after the 2026-08-04 re-claim the page listed all 7 tools while the API
-// still returned an empty array. Asserting a tool count here would fire on every
-// run, so this only catches the listing disappearing or losing its license.
+// Soft checks only. Glama's JSON API (glama.ai/api/mcp/v1/...) now answers 401
+// without an API key, so this reads the public listing page instead: the page
+// embeds a schema.org SoftwareApplication block for the listing. It only
+// catches the listing disappearing or losing its license. The tool count is not
+// asserted: the page and the API were separate data paths after the 2026-08-04
+// re-claim, and tool-list counts fired on every run.
+
+const GLAMA_PAGE = "https://glama.ai/mcp/servers/rendobar/mcp";
 
 async function checkGlama() {
-  let data;
+  let html;
   try {
-    data = await get("https://glama.ai/api/mcp/v1/servers/rendobar/mcp");
+    const res = await fetch(GLAMA_PAGE, { signal: AbortSignal.timeout(20_000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    html = await res.text();
   } catch (err) {
-    drift("glama", `unreachable: ${err.message}`);
+    drift("glama", `listing page unreachable: ${err.message}`);
     return;
   }
 
-  if (!data?.id) {
-    drift("glama", "listing returned no id, it may have been delisted");
+  // Every JSON-LD block, flattened across @graph. A block that does not parse is
+  // skipped: the failure surfaces below as "no SoftwareApplication".
+  const nodes = [];
+  for (const [, body] of html.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)) {
+    try {
+      const json = JSON.parse(body);
+      nodes.push(...(json["@graph"] ?? [json]));
+    } catch {}
+  }
+
+  const app = nodes.find((n) => n["@type"] === "SoftwareApplication" && n.url === GLAMA_PAGE);
+  if (!app) {
+    drift("glama", "listing page has no SoftwareApplication block for this server, it may have been delisted or the page format changed");
     return;
   }
-  if (!data.spdxLicense?.name) {
+  if (!app.license) {
     drift("glama", "no license detected, this gates the License grade and installability");
+    return;
   }
 
-  const tools = data.tools?.length ?? 0;
-  info("glama", `id ${data.id}, license ${data.spdxLicense?.name ?? "none"}, API reports ${tools} tools (API tool list is known-unreliable, not asserted)`);
+  info("glama", `listing "${app.name}", license ${app.license} (tool list not asserted)`);
 }
 
 // ── Report ────────────────────────────────────────────────────
