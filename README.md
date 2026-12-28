@@ -26,6 +26,7 @@
   <a href="https://www.npmjs.com/package/@rendobar/mcp"><img src="https://img.shields.io/npm/dm/@rendobar/mcp?style=flat-square&color=059669" alt="npm downloads"></a>
   <img src="https://img.shields.io/npm/l/@rendobar/mcp?style=flat-square&color=059669" alt="MIT license">
   <img src="https://img.shields.io/node/v/@rendobar/mcp?style=flat-square&color=059669" alt="Node version">
+  <a href="https://www.tensorblock.co/mcp/servers/github-rendobar-mcp-f95f9f34"><img src="https://mcp-index.tensorblock.co/v1/servers/github-rendobar-mcp-f95f9f34/badge.svg" alt="Indexed on TensorBlock MCP Index" /></a>
 </p>
 
 `@rendobar/mcp` is the official Model Context Protocol server for [Rendobar](https://rendobar.com), a serverless media processing API. It runs locally over stdio and forwards every MCP message to the hosted server at `https://api.rendobar.com/mcp`, so your agent sees the same tools as claude.ai or ChatGPT, kept current without a release of this package. It adds one tool of its own, `upload_file`, because only a process on your machine can read files from your disk: an agent can take a file off your machine, process it on Rendobar's infrastructure, and hand back a hosted URL.
